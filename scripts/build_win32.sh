@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-WF_ROOT="/home/theo/wf-windows"
-SDK_DIR="/mnt/sdb1/wf-windows-sdk/air-51.0.1.3"
-CAPTIVE_DIR="$SDK_DIR/runtimes/air-captive/win"
-AIR_INC="$SDK_DIR/include"
-COMMON_DIR="$WF_ROOT/common"
-ORIG_EXT_DIR="$WF_ROOT/apk-extract/assets/META-INF/AIR/extensions"
-SRC_BUNDLE="/home/theo/wf-windows-build/WorldFlipper"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/env.sh"
 
-WORK="/mnt/sdb1/wf-win32-build"
-EXT_DIR="$WORK/ext"
-OUT_DIR="$WORK/WorldFlipper32"
-TMP="$WORK/tmp"
+wf_detect_air_sdk || {
+    echo "ERROR: AIR_SDK not set and none detected in $WF_ROOT/input/air-*" >&2
+    exit 1
+}
+
+CAPTIVE_DIR="$AIR_SDK/runtimes/air-captive/win"
+AIR_INC="$AIR_SDK/include"
+COMMON_DIR="$WF_ROOT/common"
+EXTRACT_ROOT="$(wf_resolve_apk_extract_dir)"
+ORIG_EXT_DIR="$EXTRACT_ROOT/assets/META-INF/AIR/extensions"
+SRC_BUNDLE="${SRC_BUNDLE:-$OUT_DIR}"
+
+WORK="${WIN32_BUILD_DIR:-$BUILD_DIR/win32}"
+EXT32_DIR="$WORK/ext"
+OUT32_DIR="$WORK/WorldFlipper32"
 CC="i686-w64-mingw32-gcc"
 DLLTOOL="i686-w64-mingw32-dlltool"
 NM="i686-w64-mingw32-nm"
 
 rm -rf "$WORK"
-mkdir -p "$EXT_DIR" "$OUT_DIR/META-INF/AIR/extensions" "$TMP"
+mkdir -p "$EXT32_DIR" "$OUT32_DIR/META-INF/AIR/extensions"
+TMP="$(mktemp -d "$WORK/tmp.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 echo "=== 1. Generating 32-bit libfre32.a ==="
@@ -68,30 +75,28 @@ pack_ane() {
     grep -qw "_${init_sym}\|${init_sym}" <<< "$syms" || { echo "ERROR: missing $init_sym in $dll_path" >&2; exit 1; }
     grep -qw "_${final_sym}\|${final_sym}" <<< "$syms" || { echo "ERROR: missing $final_sym in $dll_path" >&2; exit 1; }
     printf 'application/vnd.adobe.air-application-installer-package+zip' > "$pkg/mimetype"
-    rm -f "$EXT_DIR/${id}.ane"
-    ( cd "$pkg" && zip -q -X -0 "$EXT_DIR/${id}.ane" mimetype && zip -q -X -r "$EXT_DIR/${id}.ane" catalog.xml library.swf META-INF )
-    unzip -q -o "$EXT_DIR/${id}.ane" -d "$OUT_DIR/META-INF/AIR/extensions/${id}"
+    rm -f "$EXT32_DIR/${id}.ane"
+    ( cd "$pkg" && zip -q -X -0 "$EXT32_DIR/${id}.ane" mimetype && zip -q -X -r "$EXT32_DIR/${id}.ane" catalog.xml library.swf META-INF )
+    unzip -q -o "$EXT32_DIR/${id}.ane" -d "$OUT32_DIR/META-INF/AIR/extensions/${id}"
     echo "  OK: ${id} ($(basename "$dll_path"))"
 }
 
 echo "=== 2. Copying 32-bit captive AIR runtime + app files ==="
-cp -r "$CAPTIVE_DIR/Adobe AIR" "$OUT_DIR/Adobe AIR"
-cp "$CAPTIVE_DIR/Adobe AIR/Versions/1.0/Resources/CaptiveAppEntry.exe" "$OUT_DIR/WorldFlipper.exe"
-cp "$WF_ROOT/app/application.xml" "$OUT_DIR/META-INF/AIR/application.xml"
-cp "$SRC_BUNDLE/worldflipper_android_release.swf" "$OUT_DIR/worldflipper_android_release.swf"
-cp "$SRC_BUNDLE/bundle.zip" "$OUT_DIR/bundle.zip"
-cp "$SRC_BUNDLE/bundle.zip.sha1" "$OUT_DIR/bundle.zip.sha1"
-cp -r "$SRC_BUNDLE/icons" "$OUT_DIR/icons"
+cp -r "$CAPTIVE_DIR/Adobe AIR" "$OUT32_DIR/Adobe AIR"
+cp "$CAPTIVE_DIR/Adobe AIR/Versions/1.0/Resources/CaptiveAppEntry.exe" "$OUT32_DIR/WorldFlipper.exe"
+cp "$WF_ROOT/app/application.xml" "$OUT32_DIR/META-INF/AIR/application.xml"
+cp "$SRC_BUNDLE/worldflipper_android_release.swf" "$OUT32_DIR/worldflipper_android_release.swf"
+cp "$SRC_BUNDLE/bundle.zip" "$OUT32_DIR/bundle.zip"
+cp "$SRC_BUNDLE/bundle.zip.sha1" "$OUT32_DIR/bundle.zip.sha1"
+cp -r "$SRC_BUNDLE/icons" "$OUT32_DIR/icons"
 
 echo "=== 3. Building 32-bit pinball.assetDownload ==="
 PKG="$TMP/pinball.assetDownload"
 mkdir -p "$PKG/META-INF/ANE/default" "$PKG/META-INF/ANE/Windows-x86"
 SWF="$ORIG_EXT_DIR/pinball.assetDownload/META-INF/ANE/default/library.swf"
-cp "$SWF" "$PKG/library.swf" "$PKG/META-INF/ANE/default/" "$PKG/META-INF/ANE/Windows-x86/" 2>/dev/null || {
-    cp "$SWF" "$PKG/library.swf"
-    cp "$SWF" "$PKG/META-INF/ANE/default/library.swf"
-    cp "$SWF" "$PKG/META-INF/ANE/Windows-x86/library.swf"
-}
+cp "$SWF" "$PKG/library.swf"
+cp "$SWF" "$PKG/META-INF/ANE/default/library.swf"
+cp "$SWF" "$PKG/META-INF/ANE/Windows-x86/library.swf"
 write_catalog "$PKG"
 write_ext_xml "$PKG" "pinball.assetDownload" "wfassetdownload.dll" "AssetDownloadExtInitializer" "AssetDownloadExtFinalizer"
 "$CC" -c -O2 -I"$WF_ROOT/ane-assetdownload/third_party" "$WF_ROOT/ane-assetdownload/third_party/miniz.c" -o "$TMP/miniz.o"
@@ -152,10 +157,10 @@ for entry in "${ANES[@]}"; do
     pack_ane "$PKG" "$ANE_ID" "$PKG/META-INF/ANE/Windows-x86/${DLL_NAME}" "$INIT_SYM" "$FINAL_SYM"
 done
 
-cat > "$OUT_DIR/starpoint.ini" <<'EOF'
+cat > "$OUT32_DIR/starpoint.ini" <<EOF
 [starpoint]
-server_url=https://dns.worldfp.com
-cdn_url=https://dns.worldfp.com/patch/Live/2.0.0
+server_url=${SERVER_URL}
+cdn_url=${CDN_URL}
 app_id=561430
 country=us
 lang=en
@@ -170,5 +175,5 @@ portable_cdn=0
 EOF
 
 echo "=== DONE ==="
-du -sh "$OUT_DIR"
-file "$OUT_DIR/WorldFlipper.exe" "$OUT_DIR/META-INF/AIR/extensions/pinball.assetDownload/META-INF/ANE/Windows-x86/wfassetdownload.dll" "$OUT_DIR/META-INF/AIR/extensions/com.sesisoft.KakaoGameSdk/META-INF/ANE/Windows-x86/wfkakao.dll"
+du -sh "$OUT32_DIR"
+command -v file >/dev/null 2>&1 && file "$OUT32_DIR/WorldFlipper.exe" "$OUT32_DIR/META-INF/AIR/extensions/pinball.assetDownload/META-INF/ANE/Windows-x86/wfassetdownload.dll" "$OUT32_DIR/META-INF/AIR/extensions/com.sesisoft.KakaoGameSdk/META-INF/ANE/Windows-x86/wfkakao.dll" || true

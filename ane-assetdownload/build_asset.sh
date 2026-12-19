@@ -2,31 +2,47 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-COMMON_DIR="/home/theo/wf-windows/common"
-AIR_INC="/mnt/sdb1/wf-windows-sdk/air-51.0.1.3/include"
-DEFAULT_SWF="/home/theo/wf-windows/apk-extract/assets/META-INF/AIR/extensions/pinball.assetDownload/META-INF/ANE/default/library.swf"
-OUT_ANE="/home/theo/wf-windows-build/ext/pinball.assetDownload.ane"
-STAGE_DIR="$(mktemp -d /home/theo/wf-windows-build/asset_ane_stage.XXXXXX)"
+source "$SCRIPT_DIR/../scripts/env.sh"
+
+wf_detect_air_sdk || {
+    echo "ERROR: AIR_SDK not set and none detected in $WF_ROOT/input/air-*" >&2
+    exit 1
+}
+
+COMMON_DIR="$WF_ROOT/common"
+AIR_INC="$AIR_SDK/include"
+EXTRACT_ROOT="$(wf_resolve_apk_extract_dir)"
+DEFAULT_SWF="$EXTRACT_ROOT/assets/META-INF/AIR/extensions/pinball.assetDownload/META-INF/ANE/default/library.swf"
+OUT_ANE="$EXT_DIR/pinball.assetDownload.ane"
+
+if [[ ! -f "$AIR_INC/FlashRuntimeExtensions.h" ]]; then
+    echo "ERROR: FlashRuntimeExtensions.h not found under $AIR_INC" >&2
+    exit 1
+fi
+if [[ ! -f "$DEFAULT_SWF" ]]; then
+    echo "ERROR: missing library.swf: $DEFAULT_SWF (run ./build.sh or extract_apk.py first)" >&2
+    exit 1
+fi
+
+mkdir -p "$BUILD_DIR" "$EXT_DIR"
+STAGE_DIR="$(mktemp -d "$BUILD_DIR/asset_ane_stage.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
-CC="x86_64-w64-mingw32-gcc"
-
-mkdir -p "$(dirname "$OUT_ANE")"
 mkdir -p "$STAGE_DIR/META-INF/ANE/default" "$STAGE_DIR/META-INF/ANE/Windows-x86-64"
 
 echo "[build] Compiling miniz.o..."
-"$CC" -c -O2 -I"$SCRIPT_DIR/third_party" \
+"$CC64" -c -O2 -I"$SCRIPT_DIR/third_party" \
     "$SCRIPT_DIR/third_party/miniz.c" \
     -o "$STAGE_DIR/miniz.o"
 
 echo "[build] Compiling asset_ane.o..."
-"$CC" -c -O2 -Wall -Wextra \
+"$CC64" -c -O2 -Wall -Wextra \
     -I"$COMMON_DIR" -I"$AIR_INC" -I"$SCRIPT_DIR/third_party" \
     "$SCRIPT_DIR/asset_ane.c" \
     -o "$STAGE_DIR/asset_ane.o"
 
 echo "[build] Linking wfassetdownload.dll..."
-"$CC" -shared -O2 -Wall \
+"$CC64" -shared -O2 -Wall \
     "$STAGE_DIR/asset_ane.o" "$STAGE_DIR/miniz.o" \
     -L"$COMMON_DIR" -lfre64 -lwinhttp -static-libgcc \
     -o "$STAGE_DIR/META-INF/ANE/Windows-x86-64/wfassetdownload.dll"
@@ -77,16 +93,13 @@ echo "[build] Packaging $OUT_ANE..."
 rm -f "$OUT_ANE"
 (
     cd "$STAGE_DIR"
-    zip -r -X "$OUT_ANE" library.swf catalog.xml META-INF
+    zip -q -r -X "$OUT_ANE" library.swf catalog.xml META-INF
 )
 
 echo "[verify] Checking exported symbols..."
-x86_64-w64-mingw32-nm -g --defined-only "$STAGE_DIR/META-INF/ANE/Windows-x86-64/wfassetdownload.dll" \
+"$NM64" -g --defined-only "$STAGE_DIR/META-INF/ANE/Windows-x86-64/wfassetdownload.dll" \
     | grep -E "AssetDownloadExt(Initializer|Finalizer)"
 
 echo "[verify] Testing zip integrity..."
-unzip -t "$OUT_ANE"
-
-echo "[verify] Output listing:"
+unzip -t "$OUT_ANE" >/dev/null
 ls -lh "$OUT_ANE" "$STAGE_DIR/META-INF/ANE/Windows-x86-64/wfassetdownload.dll"
-unzip -l "$OUT_ANE"

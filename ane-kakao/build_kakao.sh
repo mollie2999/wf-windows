@@ -2,20 +2,36 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WF_ROOT="/home/theo/wf-windows"
-AIR_INC="/mnt/sdb1/wf-windows-sdk/air-51.0.1.3/include"
-DEFAULT_SWF="$WF_ROOT/apk-extract/assets/META-INF/AIR/extensions/com.sesisoft.KakaoGameSdk/META-INF/ANE/default/library.swf"
-OUT_ANE="/home/theo/wf-windows-build/ext/com.sesisoft.KakaoGameSdk.ane"
+source "$SCRIPT_DIR/../scripts/env.sh"
 
-STAGE_DIR="$(mktemp -d /home/theo/wf-windows-build/.kakao-stage.XXXXXX)"
+wf_detect_air_sdk || {
+    echo "ERROR: AIR_SDK not set and none detected in $WF_ROOT/input/air-*" >&2
+    exit 1
+}
+
+AIR_INC="$AIR_SDK/include"
+EXTRACT_ROOT="$(wf_resolve_apk_extract_dir)"
+DEFAULT_SWF="$EXTRACT_ROOT/assets/META-INF/AIR/extensions/com.sesisoft.KakaoGameSdk/META-INF/ANE/default/library.swf"
+OUT_ANE="$EXT_DIR/com.sesisoft.KakaoGameSdk.ane"
+
+if [[ ! -f "$AIR_INC/FlashRuntimeExtensions.h" ]]; then
+    echo "ERROR: FlashRuntimeExtensions.h not found under $AIR_INC" >&2
+    exit 1
+fi
+if [[ ! -f "$DEFAULT_SWF" ]]; then
+    echo "ERROR: missing library.swf: $DEFAULT_SWF (run ./build.sh or extract_apk.py first)" >&2
+    exit 1
+fi
+
+mkdir -p "$BUILD_DIR" "$EXT_DIR"
+STAGE_DIR="$(mktemp -d "$BUILD_DIR/.kakao-stage.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
-mkdir -p "$(dirname "$OUT_ANE")"
 mkdir -p "$STAGE_DIR/META-INF/ANE/default"
 mkdir -p "$STAGE_DIR/META-INF/ANE/Windows-x86-64"
 
 echo "[kakao] Compiling wfkakao.dll..."
-x86_64-w64-mingw32-gcc -shared -O2 -Wall -Wextra \
+"$CC64" -shared -O2 -Wall -Wextra \
     -I"$WF_ROOT/common" \
     -I"$AIR_INC" \
     "$SCRIPT_DIR/kakao_ane.c" \
@@ -69,10 +85,10 @@ echo "[kakao] Packaging $OUT_ANE..."
 rm -f "$OUT_ANE"
 (
     cd "$STAGE_DIR"
-    zip -r -X "$OUT_ANE" META-INF library.swf catalog.xml
+    zip -q -r -X "$OUT_ANE" META-INF library.swf catalog.xml
 )
 
 echo "[kakao] Verifying exports and archive..."
-x86_64-w64-mingw32-nm -g --defined-only "$STAGE_DIR/META-INF/ANE/Windows-x86-64/wfkakao.dll" | grep -E "KakaoExt(Initializer|Finalizer)"
-unzip -t "$OUT_ANE"
+"$NM64" -g --defined-only "$STAGE_DIR/META-INF/ANE/Windows-x86-64/wfkakao.dll" | grep -E "KakaoExt(Initializer|Finalizer)"
+unzip -t "$OUT_ANE" >/dev/null
 ls -lh "$OUT_ANE"

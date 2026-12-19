@@ -1,85 +1,95 @@
 # World Flipper — Windows x64 Client (Starpoint)
 
-Native Windows x64 Adobe AIR captive-runtime wrapper for **World Flipper Global (`0.0.81`)**, targeting a self-hosted [Starpoint](https://github.com/mollie2999/starpoint) server (including direct HTTP/HTTPS without mitmproxy or DNS redirection).
+Native Windows x64 Adobe AIR captive-runtime wrapper for **World Flipper Global (`0.0.81`)**, targeting either the public [Starpoint](https://github.com/mollie2999/starpoint) multiplayer server (`dns.worldfp.com`) or your own local Starpoint server (direct HTTP/HTTPS without mitmproxy or DNS redirection).
 
 > **Disclaimer:** This repository contains **source code, stubs, patchers, and build scripts only**. No copyrighted game assets, SWFs, APKs, extracted icons, Adobe AIR SDK binaries, or prebuilt executables are included. You must supply your own legal copy of the Android APK (`com.kakaogames.wdfp` `0.0.81.81`) and Adobe AIR SDK `51.0.1.3`.
+
+## Quickstart
+
+### Option A — Windows GUI Setup (`WorldFlipperSetup.exe`)
+
+For Windows users with zero compilers installed (using an asset-free `WorldFlipper-Setup-Kit.zip` built via `./scripts/build-setup-kit.sh`):
+
+1. Extract `WorldFlipper-Setup-Kit.zip` and double-click **`WorldFlipperSetup.exe`**.
+2. **Step 1 — APK & Install Folder:** select your **`com.kakaogames.wdfp-0.0.81.81.apk`** and output folder (default: `.\WorldFlipper`).
+3. **Step 2 — Adobe AIR SDK 51.0.1.3:** browse to an existing SDK folder, or click **Download AIR SDK 51.0.1.3...** (reads & accepts Wipro's license first, then fetches only the required `win64` files from `airsdk.wxlift.com`).
+4. **Step 3 — Server Mode:**
+   - **Connect to multiplayer server (`dns.worldfp.com`)** — skips straight to **Install** (game downloads assets from `dns.worldfp.com` on first launch).
+   - **Run locally (`http://127.0.0.1:8000`)** — opens **Step 4 — Local Server & CDN** with a **Download Starpoint** button (`mollie2999/starpoint` from GitHub) and Google Drive EN Android CDN download (`https://drive.google.com/drive/folders/1PgGPYsh5q2cBZ2wZpCAZD6SWE0PTKARq`).
+5. Click **Install**, then click **Launch Game**.
+
+*(Python 3 is optional on Windows, but recommended so Setup can run `kit\patch_swf_medium.py` for Medium asset scaling and widescreen UI/story fixes.)*
+
+### Option B — One-Command CLI Build (`./build.sh`, Linux / WSL / MSYS2)
+
+Prerequisites:
+- `x86_64-w64-mingw32-gcc`, `x86_64-w64-mingw32-windres`, `x86_64-w64-mingw32-nm`
+- `python3`, `zip`, `unzip`
+- Optional: Pillow or ImageMagick (`magick`/`convert`) for resized app icons; `wine` for EXE branding & running on Linux
+
+Build everything in one command:
+
+```bash
+# Connect to the public multiplayer server (dns.worldfp.com)
+./build.sh \
+  --apk /path/to/com.kakaogames.wdfp-0.0.81.81.apk \
+  --air-sdk /path/to/air-51.0.1.3 \
+  --server multiplayer
+
+# Run locally + automatically download EN Android CDN from Google Drive
+./build.sh \
+  --apk /path/to/com.kakaogames.wdfp-0.0.81.81.apk \
+  --air-sdk /path/to/air-51.0.1.3 \
+  --server local \
+  --download-cdn
+```
+
+You can also drop your APK and `air-51.0.1.3/` folder inside `./input/` and just run `./build.sh` — it auto-detects both and prompts you to choose multiplayer vs local server mode.
+
+To override paths persistently without editing any tracked script, create a gitignored `build.env`:
+
+```bash
+AIR_SDK=/path/to/air-51.0.1.3
+APK=/path/to/com.kakaogames.wdfp-0.0.81.81.apk
+BUILD_DIR=/path/to/build
+```
+
+### Build an Asset-Free Setup Kit (for sharing with other users)
+
+```bash
+AIR_SDK=/path/to/air-51.0.1.3 ./scripts/build-setup-kit.sh
+```
+
+This creates `$DIST_ROOT/WorldFlipper-Setup-Kit.zip` containing only our compiled DLLs, `WorldFlipperSetup.exe`, `WorldFlipperLauncher.exe`, `application.xml`, and `patch_swf_medium.py` — **no** APK, SWF, `library.swf`, icons, or AIR SDK files.
 
 ## What's Inside
 
 | Path | Purpose |
 | --- | --- |
+| `build.sh` | Single-command CLI builder (preflight checks, extract, icons, ANEs, SWF patch, bundle, setup GUI, optional CDN download) |
+| `setup/` | Native Win32 GUI installer (`WorldFlipperSetup.exe`) with APK validation, WIC icon generation, ANE assembly, server-mode picker, and WinHTTP Google Drive CDN downloader |
+| `launcher/` | Win32 GUI launcher (`WorldFlipperLauncher.exe`) for resolution scaling, borderless fullscreen, DXVK HUD, keyboard controls, and client-side mod management (`mods\*.zip`) |
 | `ane-assetdownload/` | Windows x64 replacement for `pinball.assetDownload` (WinHTTP downloader + `miniz`) |
 | `ane-kakao/` | Windows x64 replacement for `com.sesisoft.KakaoGameSdk` (guest/device auth directly against Starpoint) |
 | `anes-stubs/` | 13 Windows x64 stub ANEs (`InAppBilling`, `screen`, `gxshield`, `PushService`, `SingularSdk`, etc.) |
 | `common/` | Shared FRE helpers (`fre_helpers.h`, `fre64.def`, `libfre64.a`) |
 | `app/` | `application.xml` descriptor and game executable resource file (`game_res.rc`) |
-| `launcher/` | Win32 GUI launcher (`WorldFlipperLauncher.exe`) for resolution scaling, borderless fullscreen, DXVK HUD, keyboard controls, and client-side mod management (`mods\*.zip`) |
-| `scripts/` | SWF patcher (`patch_swf_medium.py`), packaging (`package.sh`), EXE branding (`brand_game_exe.sh`, `patch_exe_res.c`), Wine runner (`run-wine.sh`), and friend-zip builder (`build-dist.sh`) |
+| `scripts/` | `env.sh`, `extract_apk.py`, `download_cdn.py`, `patch_swf_medium.py`, `package.sh`, `brand_game_exe.sh`, `build-setup-kit.sh`, `build-dist.sh`, `build_win32.sh`, `run-wine.sh` |
 | `docs/` | ANE constants and port notes |
 
-## Prerequisites (Linux Cross-Build)
+## Useful Flags & Scripts
 
-- `x86_64-w64-mingw32-gcc`, `x86_64-w64-mingw32-windres`, `x86_64-w64-mingw32-nm` (MinGW-w64 toolchain)
-- `python3`, `zip`, `unzip`
-- Adobe AIR SDK **`51.0.1.3`** (Harman) extracted locally
-- `com.kakaogames.wdfp-0.0.81.81.apk`
-- For running on Linux: `wine` (tested on Wine 11.x) + `dxvk` (Vulkan/D3D11)
-
-## Setup & Build
-
-The build scripts currently point at the following default paths — update them at the top of each script to match your machine:
-- `AIR_SDK`: `/mnt/sdb1/wf-windows-sdk/air-51.0.1.3`
-- `APK`: `/home/theo/Téléchargements/com.kakaogames.wdfp-0.0.81.81.apk`
-- `OUT_DIR`: `/home/theo/wf-windows-build/WorldFlipper`
-- `EXT_DIR`: `/home/theo/wf-windows-build/ext`
-- `WF_ROOT`: `/home/theo/wf-windows`
-
-### 1. Extract APK assets & icons
-
-Extract the main SWF and original ANE `library.swf` files into `apk-extract/assets/`:
-
-```bash
-mkdir -p apk-extract/assets
-unzip -q /path/to/com.kakaogames.wdfp-0.0.81.81.apk \
-  'assets/worldflipper_android_release.swf' \
-  'assets/META-INF/AIR/extensions/*' \
-  -d apk-extract/
-```
-
-Provide app icons under `app/icons/` (`icon_16.png`, `icon_32.png`, `icon_48.png`, `icon_128.png`, `icon_256.png`, and `worldflipper.ico`) — e.g. resized from the APK's launcher icon using ImageMagick.
-
-### 2. Build the Windows x64 ANEs
-
-```bash
-./ane-assetdownload/build_asset.sh
-./ane-kakao/build_kakao.sh
-./anes-stubs/build_stubs.sh
-```
-
-This outputs all 15 `.ane` archives into `/home/theo/wf-windows-build/ext/`.
-
-### 3. Package the Windows bundle
-
-```bash
-./scripts/package.sh
-```
-
-This copies the captive AIR `win64` runtime, applies `scripts/patch_swf_medium.py` (selects `ImageScale.Medium`, keeps widescreen native aspect ratio without portrait swap, centers story portraits/dialogue balloons, and widens clipped widescreen UI/backgrounds), brands `WorldFlipper.exe`, builds `WorldFlipperLauncher.exe`, unpacks all ANEs, and writes a default `starpoint.ini`.
-
-### 4. Build a shareable zip (optional)
-
-```bash
-./scripts/build-dist.sh
-```
-
-Edit `server_url` / `cdn_url` inside `scripts/build-dist.sh` to point to your public Starpoint HTTPS endpoint. The script omits local UUID/logs (`starpoint_device.txt`, `wf_windows.log`) so each player gets their own account.
+- `./build.sh --help` — see all options (`--out`, `--server-url`, `--cdn-url`, `--cdn-dir`, `--cdn-profile`, `--gdrive-url`, `--skip-brand`, `--zip`).
+- `python3 ./scripts/download_cdn.py --dest /path/to/.cdn --list-only` — inspect EN Android CDN archive folders on Google Drive without downloading.
+- `./scripts/build-dist.sh` — zip a packaged bundle without personal `starpoint_device.txt` or `wf_windows.log`.
+- `./scripts/run-wine.sh` — launch on Linux via Wine + DXVK (`--direct` skips the launcher).
 
 ## Configuration (`starpoint.ini`)
 
 ```ini
 [starpoint]
-server_url=http://127.0.0.1:8000
-cdn_url=http://127.0.0.1:8000/patch/Live/2.0.0
+server_url=https://dns.worldfp.com
+cdn_url=https://dns.worldfp.com/patch/Live/2.0.0
 app_id=561430
 country=us
 lang=en
@@ -90,16 +100,16 @@ borderless=0
 fullscreen=0
 dxvk_hud=0
 kb_controls=1
+portable_cdn=0
 ```
 
 - **Windows:** Extract the bundle and run `WorldFlipperLauncher.exe`.
-- **Linux (Wine + DXVK):** Run `./scripts/run-wine.sh` (or `./scripts/run-wine.sh --direct` to skip the launcher).
 - **Controls (toggleable in launcher or live with `F1`):**
   - `Space` / `Z` / `X` / `Up` / `Down`: Flip & dash (hold supported)
   - `Q` / `Left`, `E` / `Right`: Left / right side flip
   - `1` / `2` / `3`: Unit skills 1 / 2 / 3 (click + swipe up)
   - Normalized hit positions can be tuned under `[controls]` in `starpoint.ini`.
-- **Mods:** Click `Mods...` in the launcher to add/enable/reorder Starpoint-format mod `.zip` files (`production/<bucket>/<2hex>/<hash>`). Mods are stored under `mods\` next to `WorldFlipper.exe` and applied client-side with automatic vanilla backups in `mods\.backup\` so disabling, reordering, or clicking `Restore Vanilla` cleanly reverts them (and base game version updates discard stale backups automatically).
+- **Mods:** Click `Mods...` in the launcher to add/enable/reorder Starpoint-format mod `.zip` files (`production/<bucket>/<2hex>/<hash>`). Mods are stored under `mods\` next to `WorldFlipper.exe` and applied client-side with automatic vanilla backups in `mods\.backup\`.
 - **Account ID & logs:** Stored in `%APPDATA%\com.kakaogames.wdfp\starpoint_device.txt`; runtime log is written to `wf_windows.log` beside `WorldFlipper.exe`.
 
 ## Server Compatibility

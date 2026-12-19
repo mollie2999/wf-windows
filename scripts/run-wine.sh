@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BUNDLE="/home/theo/wf-windows-build/WorldFlipper"
-export WINEPREFIX="/home/theo/wf-windows-build/wineprefix"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/env.sh"
+
+BUNDLE="${BUNDLE:-$OUT_DIR}"
+export WINEPREFIX
 export WINEDEBUG="${WINEDEBUG:-fixme-all,err+all}"
 export DXVK_LOG_LEVEL="${DXVK_LOG_LEVEL:-none}"
+
+if [[ ! -d "$BUNDLE" || ! -f "$BUNDLE/WorldFlipper.exe" ]]; then
+    echo "ERROR: bundle not found at $BUNDLE (run ./build.sh first)" >&2
+    exit 1
+fi
 
 mkdir -p "$WINEPREFIX"
 cd "$BUNDLE"

@@ -1,11 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SDK_DIR="/mnt/sdb1/wf-windows-sdk/air-51.0.1.3"
-CAPTIVE_DIR="$SDK_DIR/runtimes/air-captive/win64"
-EXT_DIR="/home/theo/wf-windows-build/ext"
-OUT_DIR="/home/theo/wf-windows-build/WorldFlipper"
-APK="/home/theo/Téléchargements/com.kakaogames.wdfp-0.0.81.81.apk"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/env.sh"
+
+wf_detect_air_sdk || {
+    echo "ERROR: AIR_SDK not set and none detected in $WF_ROOT/input/air-*" >&2
+    exit 1
+}
+wf_detect_apk || {
+    echo "ERROR: APK not set and none detected in $WF_ROOT/input/*.apk" >&2
+    exit 1
+}
+
+CAPTIVE_DIR="$AIR_SDK/runtimes/air-captive/win64"
+EXTRACT_ROOT="$(wf_resolve_apk_extract_dir)"
+ICON_DIR="$(wf_resolve_icons_dir)"
+SRC_SWF="$EXTRACT_ROOT/assets/worldflipper_android_release.swf"
+
+if [[ ! -d "$CAPTIVE_DIR/Adobe AIR" || ! -f "$CAPTIVE_DIR/Adobe AIR/Versions/1.0/Resources/CaptiveAppEntry.exe" ]]; then
+    echo "ERROR: AIR captive win64 runtime not found under $CAPTIVE_DIR" >&2
+    exit 1
+fi
+if [[ ! -f "$SRC_SWF" ]]; then
+    echo "ERROR: extracted SWF not found: $SRC_SWF (run ./build.sh or extract_apk.py first)" >&2
+    exit 1
+fi
+if [[ ! -d "$EXT_DIR" ]] || ! ls -1 "$EXT_DIR"/*.ane >/dev/null 2>&1; then
+    echo "ERROR: no .ane archives found in $EXT_DIR (build ANEs first)" >&2
+    exit 1
+fi
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/META-INF/AIR/extensions"
@@ -15,18 +39,28 @@ cp -r "$CAPTIVE_DIR/Adobe AIR" "$OUT_DIR/Adobe AIR"
 cp "$CAPTIVE_DIR/Adobe AIR/Versions/1.0/Resources/CaptiveAppEntry.exe" "$OUT_DIR/WorldFlipper.exe"
 
 echo "=== COPYING APP FILES ==="
-cp /home/theo/wf-windows/app/application.xml "$OUT_DIR/META-INF/AIR/application.xml"
-cp -r /home/theo/wf-windows/app/icons "$OUT_DIR/icons"
-rm -f "$OUT_DIR/icons/worldflipper.ico" "$OUT_DIR/icons/icon.png"
-python3 /home/theo/wf-windows/scripts/patch_swf_medium.py \
-    /home/theo/wf-windows/apk-extract/assets/worldflipper_android_release.swf \
-    "$OUT_DIR/worldflipper_android_release.swf"
-unzip -o -j "$APK" 'assets/bundle.zip' 'assets/bundle.zip.sha1' -d "$OUT_DIR/"
-if [[ -f /home/theo/wf-windows/scripts/brand_game_exe.sh ]]; then
-    /home/theo/wf-windows/scripts/brand_game_exe.sh "$OUT_DIR/WorldFlipper.exe"
+cp "$WF_ROOT/app/application.xml" "$OUT_DIR/META-INF/AIR/application.xml"
+mkdir -p "$OUT_DIR/icons"
+if [[ -d "$ICON_DIR" ]] && ls -1 "$ICON_DIR"/icon_*.png >/dev/null 2>&1; then
+    cp "$ICON_DIR"/icon_*.png "$OUT_DIR/icons/"
+else
+    echo "WARNING: icon_*.png not found in $ICON_DIR; icons folder will be empty." >&2
 fi
-if [[ -f /home/theo/wf-windows/launcher/build_launcher.sh ]]; then
-    /home/theo/wf-windows/launcher/build_launcher.sh
+
+python3 "$WF_ROOT/scripts/patch_swf_medium.py" \
+    "$SRC_SWF" \
+    "$OUT_DIR/worldflipper_android_release.swf"
+
+unzip -o -j "$APK" 'assets/bundle.zip' 'assets/bundle.zip.sha1' -d "$OUT_DIR/"
+
+if [[ "${SKIP_BRAND:-0}" != "1" && -f "$WF_ROOT/scripts/brand_game_exe.sh" ]]; then
+    "$WF_ROOT/scripts/brand_game_exe.sh" "$OUT_DIR/WorldFlipper.exe"
+elif [[ "${SKIP_BRAND:-0}" == "1" ]]; then
+    echo "[brand] Skipped (--skip-brand / SKIP_BRAND=1)."
+fi
+
+if [[ -f "$WF_ROOT/launcher/build_launcher.sh" ]]; then
+    "$WF_ROOT/launcher/build_launcher.sh" "$OUT_DIR/WorldFlipperLauncher.exe"
 fi
 
 echo "=== UNPACKING EXTENSIONS ($(ls -1 "$EXT_DIR"/*.ane | wc -l)) ==="
@@ -38,10 +72,10 @@ for ane in "$EXT_DIR"/*.ane; do
 done
 chmod -R u+rwX,go+rX "$OUT_DIR"
 
-cat > "$OUT_DIR/starpoint.ini" <<'EOF'
+cat > "$OUT_DIR/starpoint.ini" <<EOF
 [starpoint]
-server_url=http://127.0.0.1:8000
-cdn_url=http://127.0.0.1:8000/patch/Live/2.0.0
+server_url=${SERVER_URL}
+cdn_url=${CDN_URL}
 app_id=561430
 country=us
 lang=en
@@ -49,8 +83,10 @@ skip_download=0
 width=540
 height=960
 borderless=0
+fullscreen=0
 dxvk_hud=0
 kb_controls=1
+portable_cdn=0
 
 [controls]
 center_x=0.50

@@ -1,5 +1,9 @@
 apk-extract/
 app/icons/
+build/
+build.env
+dist/
+input/
 *.swf
 *.apk
 *.ane

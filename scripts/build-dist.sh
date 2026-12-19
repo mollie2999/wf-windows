@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SRC_DIR="/home/theo/wf-windows-build/WorldFlipper"
-DIST_ROOT="/mnt/sdb1/wf-windows-dist"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/env.sh"
+
+SRC_DIR="${SRC_DIR:-$OUT_DIR}"
 STAGE="$DIST_ROOT/WorldFlipper"
-OUT_ZIP="$DIST_ROOT/WorldFlipper-Windows-x64.zip"
+OUT_ZIP="${OUT_ZIP:-$DIST_ROOT/WorldFlipper-Windows-x64.zip}"
+
+if [[ ! -d "$SRC_DIR" || ! -f "$SRC_DIR/WorldFlipper.exe" ]]; then
+    echo "ERROR: packaged bundle not found at $SRC_DIR (run ./build.sh first)" >&2
+    exit 1
+fi
 
 mkdir -p "$DIST_ROOT"
 rm -rf "$STAGE" "$OUT_ZIP"
@@ -21,12 +28,12 @@ cp "$SRC_DIR/bundle.zip" "$STAGE/"
 cp "$SRC_DIR/bundle.zip.sha1" "$STAGE/"
 
 # Reset application.xml to clean default 540x960 standard chrome
-cp /home/theo/wf-windows/app/application.xml "$STAGE/META-INF/AIR/application.xml"
+cp "$WF_ROOT/app/application.xml" "$STAGE/META-INF/AIR/application.xml"
 
-cat > "$STAGE/starpoint.ini" <<'EOF'
+cat > "$STAGE/starpoint.ini" <<EOF
 [starpoint]
-server_url=https://dns.worldfp.com
-cdn_url=https://dns.worldfp.com/patch/Live/2.0.0
+server_url=${SERVER_URL}
+cdn_url=${CDN_URL}
 app_id=561430
 country=us
 lang=en
@@ -51,29 +58,29 @@ skill_y=0.90
 skill_swipe_dy=0.18
 EOF
 
-cat > "$STAGE/README.txt" <<'EOF'
+cat > "$STAGE/README.txt" <<EOF
 World Flipper (Windows x64) - Starpoint Server Edition
 ======================================================
 
 How to play:
-1. Extract this entire folder somewhere (e.g. C:\Games\WorldFlipper).
+1. Extract this entire folder somewhere (e.g. C:\\Games\\WorldFlipper).
 2. Double-click WorldFlipperLauncher.exe.
 3. Choose your portrait resolution (540x960 recommended for 1080p, or click "Fit Screen").
 4. Click "Launch World Flipper".
 
 Notes:
 - First launch creates your own unique account ID in
-  %APPDATA%\com.kakaogames.wdfp\starpoint_device.txt (stays paired with your
+  %APPDATA%\\com.kakaogames.wdfp\\starpoint_device.txt (stays paired with your
   save even if you move or update this folder) and downloads ~8.8 GB of game
-  data from https://dns.worldfp.com.
+  data from ${CDN_URL}.
 - To save space on your C: drive, check "Download game data (CDN) next to
   WorldFlipper.exe" in the launcher (creates an NTFS junction from %APPDATA%
-  to .\asset_download; safe to move later).
+  to .\\asset_download; safe to move later).
 - Server & CDN URLs are pre-configured in starpoint.ini (no VPN, DNS, or
   certificate install required).
 - Mods: click "Mods..." in the launcher to add, toggle, or reorder
-  Starpoint-format mod .zip files (stored in .\mods\ with automatic vanilla
-  backups in .\mods\.backup\ for clean removal / restore).
+  Starpoint-format mod .zip files (stored in .\\mods\\ with automatic vanilla
+  backups in .\\mods\\.backup\\ for clean removal / restore).
 - If the game window gets blocked by Windows SmartScreen, click
   "More info" -> "Run anyway".
 - Keyboard controls (can be toggled off in the launcher or live with F1):

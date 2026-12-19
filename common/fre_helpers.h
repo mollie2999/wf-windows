@@ -7,7 +7,11 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdint.h>
+#if defined(__has_include) && __has_include("FlashRuntimeExtensions.h")
 #include "FlashRuntimeExtensions.h"
+#else
+#include "fre_compat.h"
+#endif
 
 static inline void wf_get_exe_dir(char *buf, size_t cap) {
     DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)cap);

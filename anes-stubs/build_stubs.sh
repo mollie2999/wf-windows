@@ -2,18 +2,31 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-COMMON_DIR="/home/theo/wf-windows/common"
-AIR_INCLUDE="/mnt/sdb1/wf-windows-sdk/air-51.0.1.3/include"
-ORIG_EXT_DIR="/home/theo/wf-windows/apk-extract/assets/META-INF/AIR/extensions"
-CONSTANTS_JSON="/home/theo/wf-windows/docs/ane-constants.json"
-OUT_EXT_DIR="/home/theo/wf-windows-build/ext"
-WORK_DIR="/home/theo/wf-windows-build/tmp-stubs"
-CC="x86_64-w64-mingw32-gcc"
-NM="x86_64-w64-mingw32-nm"
+source "$SCRIPT_DIR/../scripts/env.sh"
 
-mkdir -p "$OUT_EXT_DIR"
-rm -rf "$WORK_DIR"
-mkdir -p "$WORK_DIR"
+wf_detect_air_sdk || {
+    echo "ERROR: AIR_SDK not set and none detected in $WF_ROOT/input/air-*" >&2
+    exit 1
+}
+
+COMMON_DIR="$WF_ROOT/common"
+AIR_INCLUDE="$AIR_SDK/include"
+EXTRACT_ROOT="$(wf_resolve_apk_extract_dir)"
+ORIG_EXT_DIR="$EXTRACT_ROOT/assets/META-INF/AIR/extensions"
+CONSTANTS_JSON="$WF_ROOT/docs/ane-constants.json"
+OUT_EXT_DIR="$EXT_DIR"
+
+if [[ ! -f "$AIR_INCLUDE/FlashRuntimeExtensions.h" ]]; then
+    echo "ERROR: FlashRuntimeExtensions.h not found under $AIR_INCLUDE" >&2
+    exit 1
+fi
+if [[ ! -d "$ORIG_EXT_DIR" ]]; then
+    echo "ERROR: missing extracted extensions dir: $ORIG_EXT_DIR (run ./build.sh or extract_apk.py first)" >&2
+    exit 1
+fi
+
+mkdir -p "$BUILD_DIR" "$OUT_EXT_DIR"
+WORK_DIR="$(mktemp -d "$BUILD_DIR/tmp-stubs.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # Verify stub_ane.c contains all PushService and SingularSdk constants from ane-constants.json.
@@ -108,7 +121,7 @@ EOF
 
     DLL_OUT="${PKG_DIR}/META-INF/ANE/Windows-x86-64/${DLL_NAME}"
     echo "Building ${ANE_ID} -> ${DLL_NAME} (${INIT_SYM} / ${FINAL_SYM})"
-    "$CC" -shared -O2 -Wall \
+    "$CC64" -shared -O2 -Wall \
         -I"$COMMON_DIR" \
         -I"$AIR_INCLUDE" \
         -DWF_ANE_ID="\"${ANE_ID}\"" \
@@ -119,8 +132,7 @@ EOF
         -o "$DLL_OUT" \
         -L"$COMMON_DIR" -lfre64 -static-libgcc
 
-    # Verify exported symbols exist in the compiled DLL.
-    SYMS="$("$NM" -g --defined-only "$DLL_OUT")"
+    SYMS="$("$NM64" -g --defined-only "$DLL_OUT")"
     if ! grep -qw "$INIT_SYM" <<< "$SYMS"; then
         echo "ERROR: ${DLL_NAME} missing exported initializer ${INIT_SYM}" >&2
         exit 1

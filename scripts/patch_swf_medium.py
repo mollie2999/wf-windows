@@ -870,7 +870,11 @@ def main() -> None:
     raw = bytearray(data[:8] + zlib.decompress(data[8:]))
 
     # Original 4 fixed-offset patches
-    assert bytes(raw[OFF_SCALE:OFF_SCALE + len(SIG_SCALE)]) == SIG_SCALE, "get_imageScale signature mismatch"
+    if bytes(raw[OFF_SCALE:OFF_SCALE + len(SIG_SCALE)]) != SIG_SCALE:
+        sys.exit(
+            "ERROR: get_imageScale signature mismatch.\n"
+            "This patcher requires World Flipper Global 0.0.81.81 (com.kakaogames.wdfp-0.0.81.81.apk)."
+        )
     assert raw[OFF_SCALE + 21] == 0xB0
     raw[OFF_SCALE + 21] = 0xAF
 
