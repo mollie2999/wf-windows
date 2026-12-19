@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<application xmlns="http://ns.adobe.com/air/application/51.0">
+    <id>com.kakaogames.wdfp</id>
+    <versionNumber>0.0.81</versionNumber>
+    <versionLabel>0.0.81</versionLabel>
+    <filename>WorldFlipper</filename>
+    <name>World Flipper</name>
+    <description>World Flipper - Starpoint Private Server Client</description>
+    <copyright>Starpoint</copyright>
+    <supportedProfiles>extendedDesktop</supportedProfiles>
+    <supportedLanguages>en ko fr de es th</supportedLanguages>
+    <icon>
+        <image16x16>icons/icon_16.png</image16x16>
+        <image32x32>icons/icon_32.png</image32x32>
+        <image48x48>icons/icon_48.png</image48x48>
+        <image128x128>icons/icon_128.png</image128x128>
+    </icon>
+    <extensions>
+        <extensionID>com.sesisoft.KakaoGameSdk</extensionID>
+        <extensionID>com.sesisoft.SingularSdk</extensionID>
+        <extensionID>com.sesisoft.PushService</extensionID>
+        <extensionID>com.distriqt.InAppBilling</extensionID>
+        <extensionID>com.distriqt.GameServices</extensionID>
+        <extensionID>com.distriqt.Battery</extensionID>
+        <extensionID>com.distriqt.Application</extensionID>
+        <extensionID>com.distriqt.Core</extensionID>
+        <extensionID>pinball.assetDownload</extensionID>
+        <extensionID>pinball.ane.getbuild</extensionID>
+        <extensionID>com.digitalstrawberry.ane.share</extensionID>
+        <extensionID>pinball.screen</extensionID>
+        <extensionID>pinball.checkapp</extensionID>
+        <extensionID>pinball.vibration</extensionID>
+        <extensionID>com.sesisoft.gxshield</extensionID>
+    </extensions>
+    <initialWindow>
+        <content>worldflipper_android_release.swf</content>
+        <title>World Flipper</title>
+        <visible>true</visible>
+        <width>540</width>
+        <height>960</height>
+        <resizable>false</resizable>
+        <maximizable>false</maximizable>
+        <fullScreen>false</fullScreen>
+        <renderMode>direct</renderMode>
+        <depthAndStencil>true</depthAndStencil>
+    </initialWindow>
+</application>

@@ -1,0 +1,12 @@
+apk-extract/
+app/icons/
+*.swf
+*.apk
+*.ane
+*.exe
+*.dll
+*.o
+*.obj
+*.log
+*.zip
+starpoint_device.txt
