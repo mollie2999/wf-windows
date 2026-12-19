@@ -491,6 +491,42 @@ static int generate_icons_wic(const wchar_t *src_png, const wchar_t *icons_dir) 
     return wic_ok;
 }
 
+typedef struct {
+    LPCWSTR type;
+    LPWSTR  name;
+    WORD    lang;
+} res_del_entry_t;
+
+typedef struct {
+    res_del_entry_t items[256];
+    int count;
+} res_del_list_t;
+
+static res_del_list_t g_res_dels;
+
+static BOOL CALLBACK res_enum_lang_cb(HMODULE mod, LPCWSTR type, LPCWSTR name, WORD lang, LONG_PTR lp) {
+    (void)mod; (void)lp;
+    if (g_res_dels.count >= 256) return FALSE;
+    res_del_entry_t *e = &g_res_dels.items[g_res_dels.count++];
+    e->type = type;
+    e->lang = lang;
+    if (IS_INTRESOURCE(name)) {
+        e->name = (LPWSTR)name;
+    } else {
+        size_t n = wcslen(name) + 1;
+        e->name = (LPWSTR)malloc(n * sizeof(WCHAR));
+        if (!e->name) { g_res_dels.count--; return FALSE; }
+        wcscpy(e->name, name);
+    }
+    return TRUE;
+}
+
+static BOOL CALLBACK res_enum_name_cb(HMODULE mod, LPCWSTR type, LPWSTR name, LONG_PTR lp) {
+    (void)lp;
+    EnumResourceLanguagesW(mod, type, name, res_enum_lang_cb, 0);
+    return TRUE;
+}
+
 static int apply_ico_to_exe(const wchar_t *exe_path, const wchar_t *ico_path) {
     DWORD sz = 0;
     BYTE *data = read_entire_file_w(ico_path, &sz);
@@ -501,16 +537,37 @@ static int apply_ico_to_exe(const wchar_t *exe_path, const wchar_t *ico_path) {
         free(data); return 0;
     }
 
+    /* Collect existing icon resources so we replace cleanly without duplicate IDs. */
+    memset(&g_res_dels, 0, sizeof(g_res_dels));
+    HMODULE hTgt = LoadLibraryExW(exe_path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+    if (hTgt) {
+        EnumResourceNamesW(hTgt, RT_ICON, res_enum_name_cb, 0);
+        EnumResourceNamesW(hTgt, RT_GROUP_ICON, res_enum_name_cb, 0);
+        FreeLibrary(hTgt);
+    }
+
     ico_dir_entry_t *entries = (ico_dir_entry_t *)(data + sizeof(ico_hdr_t));
     size_t grp_sz = sizeof(ico_hdr_t) + hdr->idCount * sizeof(grp_icon_dir_entry_t);
     BYTE *grp = (BYTE *)calloc(1, grp_sz);
-    if (!grp) { free(data); return 0; }
+    if (!grp) {
+        for (int i = 0; i < g_res_dels.count; i++) if (!IS_INTRESOURCE(g_res_dels.items[i].name)) free(g_res_dels.items[i].name);
+        free(data);
+        return 0;
+    }
     ico_hdr_t *gh = (ico_hdr_t *)grp;
     gh->idType = 1; gh->idCount = hdr->idCount;
     grp_icon_dir_entry_t *ge = (grp_icon_dir_entry_t *)(grp + sizeof(ico_hdr_t));
 
     HANDLE hUpd = BeginUpdateResourceW(exe_path, FALSE);
-    if (!hUpd) { free(grp); free(data); return 0; }
+    if (!hUpd) {
+        for (int i = 0; i < g_res_dels.count; i++) if (!IS_INTRESOURCE(g_res_dels.items[i].name)) free(g_res_dels.items[i].name);
+        free(grp); free(data);
+        return 0;
+    }
+    for (int i = 0; i < g_res_dels.count; i++) {
+        UpdateResourceW(hUpd, g_res_dels.items[i].type, g_res_dels.items[i].name, g_res_dels.items[i].lang, NULL, 0);
+        if (!IS_INTRESOURCE(g_res_dels.items[i].name)) free(g_res_dels.items[i].name);
+    }
     int ok = 1;
     for (WORD i = 0; i < hdr->idCount; i++) {
         if (entries[i].dwImageOffset + entries[i].dwBytesInRes > sz) { ok = 0; break; }
@@ -974,7 +1031,7 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
             wchar_t dl[MAX_PATH + 80];
             swprintf(dl, sizeof(dl) / sizeof(wchar_t), L"%s\\WorldFlipperLauncher.exe", job->out_dir);
             if (_wcsicmp(fl, dl) != 0) CopyFileW(fl, dl, FALSE);
-            if (got_icon && file_exists_w(ico_path)) apply_ico_to_exe(dl, ico_path);
+            /* Keep WorldFlipperLauncher.exe untouched: EndUpdateResourceW corrupts MinGW COFF metadata if unstripped. */
             post_log(hwnd, L"[launcher] Installed WorldFlipperLauncher.exe.");
         }
     }

@@ -70,6 +70,13 @@ echo "=== 2/4 Building asset-free WorldFlipperLauncher.exe & WorldFlipperSetup.e
 WF_NO_ICON=1 "$WF_ROOT/launcher/build_launcher.sh" "$STAGE/kit/WorldFlipperLauncher.exe"
 WF_NO_ICON=1 "$WF_ROOT/setup/build_setup.sh" "$STAGE/WorldFlipperSetup.exe"
 
+STRIP64="${STRIP64:-x86_64-w64-mingw32-strip}"
+if command -v "$STRIP64" >/dev/null 2>&1; then
+    echo "[kit] Stripping PE symbol tables..."
+    "$STRIP64" --strip-unneeded "$STAGE/kit/dlls/"*.dll
+    "$STRIP64" "$STAGE/kit/WorldFlipperLauncher.exe" "$STAGE/WorldFlipperSetup.exe"
+fi
+
 echo "=== 3/4 Copying descriptor and SWF patcher ==="
 cp "$WF_ROOT/app/application.xml" "$STAGE/kit/application.xml"
 cp "$WF_ROOT/scripts/patch_swf_medium.py" "$STAGE/kit/patch_swf_medium.py"
