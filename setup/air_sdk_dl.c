@@ -298,7 +298,6 @@ int air_sdk_download_and_extract(
     int err_cap
 ) {
     err_out[0] = L'\0';
-    air_ensure_dir(dest_dir);
 
     HINTERNET hSession = WinHttpOpen(AIR_UA, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -466,8 +465,9 @@ int air_sdk_download_and_extract(
         total_sz = _wcstoui64(clen, NULL, 10);
     }
 
+    air_ensure_dir(dest_dir);
     wchar_t zip_path[MAX_PATH + 128];
-    swprintf(zip_path, sizeof(zip_path) / sizeof(wchar_t), L"%s\\AIRSDK_Windows_%s.zip.part", dest_dir, WF_AIR_SDK_VERSION);
+    swprintf(zip_path, sizeof(zip_path) / sizeof(wchar_t), L"%ls\\AIRSDK_Windows_%ls.zip.part", dest_dir, WF_AIR_SDK_VERSION);
     HANDLE hFile = CreateFileW(zip_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile == INVALID_HANDLE_VALUE) {
         swprintf(err_out, err_cap, L"Failed to create temp AIR SDK file (err %lu).", GetLastError());
@@ -548,6 +548,7 @@ int air_sdk_download_and_extract(
 
     if (!ok) {
         DeleteFileW(zip_path);
+        RemoveDirectoryW(dest_dir);
         return 0;
     }
 

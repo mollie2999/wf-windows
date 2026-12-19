@@ -224,12 +224,59 @@ static int dir_exists_w(const wchar_t *p) {
     return (a != INVALID_FILE_ATTRIBUTES) && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static int air_sdk_is_valid(const wchar_t *dir) {
+static void normalize_dir_w(const wchar_t *in, wchar_t *out, int cap) {
+    if (!out || cap <= 0) return;
+    out[0] = L'\0';
+    if (!in) return;
+    while (*in == L' ' || *in == L'\t' || *in == L'"') in++;
+    wcsncpy(out, in, cap - 1);
+    out[cap - 1] = L'\0';
+    for (wchar_t *p = out; *p; p++) if (*p == L'/') *p = L'\\';
+    size_t n = wcslen(out);
+    while (n > 0 && (out[n - 1] == L' ' || out[n - 1] == L'\t' || out[n - 1] == L'"')) out[--n] = L'\0';
+    while (n > 3 && out[n - 1] == L'\\') out[--n] = L'\0';
+}
+
+static int air_sdk_check_exact(const wchar_t *dir) {
     if (!dir || !dir[0]) return 0;
     wchar_t exe[MAX_PATH + 128];
     swprintf(exe, sizeof(exe) / sizeof(wchar_t),
-             L"%s\\runtimes\\air-captive\\win64\\Adobe AIR\\Versions\\1.0\\Resources\\CaptiveAppEntry.exe", dir);
+             L"%ls\\runtimes\\air-captive\\win64\\Adobe AIR\\Versions\\1.0\\Resources\\CaptiveAppEntry.exe", dir);
     return file_exists_w(exe);
+}
+
+/* Validates dir (or one nested subfolder deep, e.g. AIRSDK_Windows\AIRSDK_Windows). */
+static int air_sdk_resolve(const wchar_t *in_dir, wchar_t *resolved_out, int cap) {
+    wchar_t dir[MAX_PATH] = {0};
+    normalize_dir_w(in_dir, dir, MAX_PATH);
+    if (!dir[0]) return 0;
+    if (air_sdk_check_exact(dir)) {
+        if (resolved_out) { wcsncpy(resolved_out, dir, cap - 1); resolved_out[cap - 1] = L'\0'; }
+        return 1;
+    }
+    wchar_t pattern[MAX_PATH + 16];
+    swprintf(pattern, sizeof(pattern) / sizeof(wchar_t), L"%ls\\*", dir);
+    WIN32_FIND_DATAW fd;
+    HANDLE hFind = FindFirstFileW(pattern, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        wchar_t child[MAX_PATH + 128];
+        swprintf(child, sizeof(child) / sizeof(wchar_t), L"%ls\\%ls", dir, fd.cFileName);
+        if (air_sdk_check_exact(child)) {
+            if (resolved_out) { wcsncpy(resolved_out, child, cap - 1); resolved_out[cap - 1] = L'\0'; }
+            found = 1;
+            break;
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+    return found;
+}
+
+static int air_sdk_is_valid(const wchar_t *dir) {
+    return air_sdk_resolve(dir, NULL, 0);
 }
 
 static void ensure_dir_w(const wchar_t *path) {
@@ -1133,12 +1180,17 @@ static void append_log_line(const wchar_t *line) {
 }
 
 static void refresh_air_status(void) {
-    wchar_t dir[MAX_PATH] = {0};
+    wchar_t dir[MAX_PATH] = {0}, resolved[MAX_PATH] = {0};
     GetWindowTextW(g_hSdk, dir, MAX_PATH - 1);
-    if (air_sdk_is_valid(dir)) {
-        SetWindowTextW(g_hSdkStatus, L"Status: Adobe AIR SDK 51.0 win64 runtime found and ready.");
+    if (air_sdk_resolve(dir, resolved, MAX_PATH)) {
+        wchar_t msg[MAX_PATH + 80];
+        swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"Status: Ready (%ls).", resolved);
+        SetWindowTextW(g_hSdkStatus, msg);
     } else if (dir[0]) {
-        SetWindowTextW(g_hSdkStatus, L"Status: Folder is missing runtimes\\air-captive\\win64.");
+        wchar_t msg[MAX_PATH + 96];
+        swprintf(msg, sizeof(msg) / sizeof(wchar_t),
+                 L"Status: Missing runtimes\\air-captive\\win64 in %ls", dir);
+        SetWindowTextW(g_hSdkStatus, msg);
     } else {
         SetWindowTextW(g_hSdkStatus, L"Status: Not selected. Browse to an extracted SDK or click Download.");
     }
@@ -1322,10 +1374,15 @@ static void set_busy(int mode) {
 static void start_air_download(HWND hwnd) {
     if (g_busy) return;
     if (!show_air_license_dialog(hwnd)) return;
-    swprintf(g_dl_target_dir, sizeof(g_dl_target_dir) / sizeof(wchar_t), L"%s\\air-51.0.1.3", g_exe_dir);
+    /* Download directly next to WorldFlipperSetup.exe (shown clearly on Step 2). */
+    swprintf(g_dl_target_dir, sizeof(g_dl_target_dir) / sizeof(wchar_t), L"%ls\\air-51.0.1.3", g_exe_dir);
     InterlockedExchange(&g_task_cancel, 0);
     SendMessageW(g_hSdkProg, PBM_SETPOS, 0, 0);
-    SetWindowTextW(g_hSdkStatus, L"Contacting airsdk.wxlift.com...");
+    {
+        wchar_t msg[MAX_PATH + 96];
+        swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"Downloading to %ls ...", g_dl_target_dir);
+        SetWindowTextW(g_hSdkStatus, msg);
+    }
     set_busy(1);
     g_worker = CreateThread(NULL, 0, air_dl_thread_proc, hwnd, 0, NULL);
     if (!g_worker) { set_busy(0); MessageBoxW(hwnd, L"Failed to start download thread.", L"Error", MB_ICONERROR); }
@@ -1351,9 +1408,15 @@ static void start_install(HWND hwnd) {
     build_job_t *job = (build_job_t *)calloc(1, sizeof(build_job_t));
     if (!job) return;
     job->hWnd = hwnd;
-    GetWindowTextW(g_hApk, job->apk_path, MAX_PATH - 1);
-    GetWindowTextW(g_hSdk, job->sdk_dir, MAX_PATH - 1);
-    GetWindowTextW(g_hOut, job->out_dir, MAX_PATH - 1);
+        GetWindowTextW(g_hApk, job->apk_path, MAX_PATH - 1);
+        {
+            wchar_t raw_sdk[MAX_PATH] = {0};
+            GetWindowTextW(g_hSdk, raw_sdk, MAX_PATH - 1);
+            if (!air_sdk_resolve(raw_sdk, job->sdk_dir, MAX_PATH)) {
+                wcscpy(job->sdk_dir, raw_sdk);
+            }
+        }
+        GetWindowTextW(g_hOut, job->out_dir, MAX_PATH - 1);
 
     if (g_srv_mode == 2) {
         GetWindowTextW(g_hSrvUrl, job->server_url, 511);
@@ -1533,6 +1596,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 browse_folder(hwnd, g_hOut, L"Select install folder for World Flipper");
             } else if (id == ID_SDK_BROWSE) {
                 browse_folder(hwnd, g_hSdk, L"Select extracted Adobe AIR SDK 51.0.1.3 folder");
+                {
+                    wchar_t picked[MAX_PATH] = {0}, resolved[MAX_PATH] = {0};
+                    GetWindowTextW(g_hSdk, picked, MAX_PATH - 1);
+                    if (air_sdk_resolve(picked, resolved, MAX_PATH) && _wcsicmp(picked, resolved) != 0) {
+                        SetWindowTextW(g_hSdk, resolved);
+                    }
+                }
                 refresh_air_status();
             } else if (id == ID_SDK_EDIT && code == EN_CHANGE) {
                 refresh_air_status();
@@ -1692,8 +1762,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     g_hSdkBrowse = add_ctrl(PAGE_AIR, g_hWnd, font, L"BUTTON", L"Browse...", BS_PUSHBUTTON | WS_TABSTOP, 0, x + lw + ew + 10, 167, bw, 26, ID_SDK_BROWSE);
     g_hSdkDl = add_ctrl(PAGE_AIR, g_hWnd, fontBold, L"BUTTON", L"Download AIR SDK 51.0.1.3...", BS_PUSHBUTTON | WS_TABSTOP, 0, x, 214, 240, 32, ID_SDK_DOWNLOAD);
     add_ctrl(PAGE_AIR, g_hWnd, font, L"STATIC", L"(~570 MB; asks you to accept Wipro's license first)", 0, 0, x + 252, 221, cw - 252, 20, 0);
-    g_hSdkStatus = add_ctrl(PAGE_AIR, g_hWnd, font, L"STATIC", L"", 0, 0, x, 268, cw, 22, 0);
-    g_hSdkProg = add_ctrl(PAGE_AIR, g_hWnd, NULL, PROGRESS_CLASSW, L"", PBS_SMOOTH, 0, x, 294, cw, 20, 0);
+    {
+        wchar_t dl_hint[MAX_PATH + 64];
+        swprintf(dl_hint, sizeof(dl_hint) / sizeof(wchar_t), L"Download destination: %ls\\air-51.0.1.3", g_exe_dir);
+        add_ctrl(PAGE_AIR, g_hWnd, font, L"STATIC", dl_hint, 0, 0, x, 250, cw, 18, 0);
+    }
+    g_hSdkStatus = add_ctrl(PAGE_AIR, g_hWnd, font, L"STATIC", L"", 0, 0, x, 272, cw, 38, 0);
+    g_hSdkProg = add_ctrl(PAGE_AIR, g_hWnd, NULL, PROGRESS_CLASSW, L"", PBS_SMOOTH, 0, x, 314, cw, 20, 0);
     SendMessageW(g_hSdkProg, PBM_SETRANGE, 0, MAKELPARAM(0, 1000));
 
     /* PAGE 2: Server Mode */
