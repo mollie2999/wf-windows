@@ -37,6 +37,7 @@ borderless=0
 fullscreen=0
 dxvk_hud=0
 kb_controls=1
+portable_cdn=0
 
 [controls]
 center_x=0.50
@@ -65,8 +66,14 @@ Notes:
   %APPDATA%\com.kakaogames.wdfp\starpoint_device.txt (stays paired with your
   save even if you move or update this folder) and downloads ~8.8 GB of game
   data from https://dns.worldfp.com.
+- To save space on your C: drive, check "Download game data (CDN) next to
+  WorldFlipper.exe" in the launcher (creates an NTFS junction from %APPDATA%
+  to .\asset_download; safe to move later).
 - Server & CDN URLs are pre-configured in starpoint.ini (no VPN, DNS, or
   certificate install required).
+- Mods: click "Mods..." in the launcher to add, toggle, or reorder
+  Starpoint-format mod .zip files (stored in .\mods\ with automatic vanilla
+  backups in .\mods\.backup\ for clean removal / restore).
 - If the game window gets blocked by Windows SmartScreen, click
   "More info" -> "Run anyway".
 - Keyboard controls (can be toggled off in the launcher or live with F1):

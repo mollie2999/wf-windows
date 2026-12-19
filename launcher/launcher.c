@@ -7,22 +7,27 @@
 #define _WIN32_WINNT 0x0601
 #include <windows.h>
 #include <commctrl.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mods.h"
 
-#define ID_PRESET      101
-#define ID_WIDTH       102
-#define ID_HEIGHT      103
-#define ID_FIT         104
-#define ID_BORDERLESS  105
-#define ID_DXVK_HUD    106
-#define ID_KB_CONTROLS 107
-#define ID_SERVER_URL  108
-#define ID_CDN_URL     109
-#define ID_LAUNCH      110
-#define ID_QUIT        111
-#define ID_FULLSCREEN  112
+#define ID_PRESET       101
+#define ID_WIDTH        102
+#define ID_HEIGHT       103
+#define ID_FIT          104
+#define ID_BORDERLESS   105
+#define ID_DXVK_HUD     106
+#define ID_KB_CONTROLS  107
+#define ID_SERVER_URL   108
+#define ID_CDN_URL      109
+#define ID_LAUNCH       110
+#define ID_QUIT         111
+#define ID_FULLSCREEN   112
+#define ID_PORTABLE_CDN 113
+#define ID_MODS         114
+#define ID_MODS_STATUS  115
 
 typedef struct {
     const wchar_t *label;
@@ -56,8 +61,17 @@ static char g_ini_path[MAX_PATH + 32];
 static char g_xml_path[MAX_PATH + 64];
 static wchar_t g_exe_dir_w[MAX_PATH];
 
-static HWND g_hPreset, g_hW, g_hH, g_hBorderless, g_hFullscreen, g_hHud, g_hKb, g_hServer, g_hCdn;
+static HWND g_hPreset, g_hW, g_hH, g_hBorderless, g_hFullscreen, g_hHud, g_hKb, g_hPortableCdn, g_hServer, g_hCdn, g_hModsBtn, g_hModsStatus;
 static int g_updating = 0;
+
+static void refresh_mods_summary(void) {
+    if (!g_hModsBtn || !g_hModsStatus) return;
+    int portable_cdn = g_hPortableCdn ? (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED) : 0;
+    wchar_t btn[64], st[192];
+    mods_get_summary(portable_cdn, btn, 64, st, 192);
+    SetWindowTextW(g_hModsBtn, btn);
+    SetWindowTextW(g_hModsStatus, st);
+}
 
 static void init_paths(void) {
     DWORD n = GetModuleFileNameA(NULL, g_exe_dir, sizeof(g_exe_dir));
@@ -70,6 +84,7 @@ static void init_paths(void) {
     snprintf(g_ini_path, sizeof(g_ini_path), "%s\\starpoint.ini", g_exe_dir);
     snprintf(g_xml_path, sizeof(g_xml_path), "%s\\META-INF\\AIR\\application.xml", g_exe_dir);
     MultiByteToWideChar(CP_ACP, 0, g_exe_dir, -1, g_exe_dir_w, MAX_PATH);
+    mods_init(g_exe_dir_w);
 }
 
 static void ini_get(const char *sec, const char *key, const char *def, char *out, DWORD cap) {
@@ -168,7 +183,77 @@ static void update_application_xml(int w, int h, int borderless, int fullscreen)
     free(buf);
 }
 
-static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hud, int kb_controls, const char *server_url, const char *cdn_url) {
+static int setup_portable_cdn(void) {
+    wchar_t target[MAX_PATH + 32];
+    swprintf(target, sizeof(target) / sizeof(wchar_t), L"%s\\asset_download", g_exe_dir_w);
+    if (!CreateDirectoryW(target, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        MessageBoxW(NULL, L"Failed to create asset_download folder next to WorldFlipper.exe.", L"Portable Game Data", MB_ICONERROR);
+        return 0;
+    }
+
+    wchar_t appdata[MAX_PATH] = {0};
+    if (SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, appdata) != S_OK || !appdata[0]) {
+        MessageBoxW(NULL, L"Could not locate Windows APPDATA folder for portable data link.", L"Portable Game Data", MB_ICONERROR);
+        return 0;
+    }
+
+    wchar_t app_dir[MAX_PATH + 64];
+    wchar_t local_store[MAX_PATH + 80];
+    wchar_t link_path[MAX_PATH + 112];
+    swprintf(app_dir, sizeof(app_dir) / sizeof(wchar_t), L"%s\\com.kakaogames.wdfp", appdata);
+    swprintf(local_store, sizeof(local_store) / sizeof(wchar_t), L"%s\\Local Store", app_dir);
+    swprintf(link_path, sizeof(link_path) / sizeof(wchar_t), L"%s\\asset_download", local_store);
+
+    CreateDirectoryW(app_dir, NULL);
+    CreateDirectoryW(local_store, NULL);
+
+    DWORD attrs = GetFileAttributesW(link_path);
+    if (attrs != INVALID_FILE_ATTRIBUTES) {
+        if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
+            /* Update junction in case the folder moved or the USB drive letter changed. */
+            if (!RemoveDirectoryW(link_path)) {
+                MessageBoxW(NULL, L"Failed to refresh existing asset_download junction.", L"Portable Game Data", MB_ICONERROR);
+                return 0;
+            }
+        } else {
+            int ans = MessageBoxW(
+                NULL,
+                L"An asset_download folder already exists in %APPDATA%\\com.kakaogames.wdfp\\Local Store.\n\n"
+                L"Move or delete it first so the launcher can link it to the folder next to WorldFlipper.exe.\n\n"
+                L"Click OK to launch using the existing %APPDATA% folder, or Cancel to abort.",
+                L"Portable Game Data",
+                MB_OKCANCEL | MB_ICONWARNING
+            );
+            return (ans == IDOK) ? 1 : 0;
+        }
+    }
+
+    wchar_t cmd[MAX_PATH * 3 + 128];
+    swprintf(cmd, sizeof(cmd) / sizeof(wchar_t), L"cmd.exe /c \"mklink /J \"%s\" \"%s\"\"", link_path, target);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    ZeroMemory(&pi, sizeof(pi));
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        MessageBoxW(NULL, L"Failed to run mklink /J to redirect asset_download.", L"Portable Game Data", MB_ICONERROR);
+        return 0;
+    }
+    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    if (exit_code != 0) {
+        MessageBoxW(NULL, L"Could not create NTFS junction for asset_download.\nMake sure your user folder is on NTFS and the target folder is accessible.", L"Portable Game Data", MB_ICONERROR);
+        return 0;
+    }
+    return 1;
+}
+
+static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hud, int kb_controls, int portable_cdn, const char *server_url, const char *cdn_url) {
     char buf[32];
     if (fullscreen) borderless = 1;
     snprintf(buf, sizeof(buf), "%d", w); ini_set("starpoint", "width", buf);
@@ -177,10 +262,24 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hu
     ini_set("starpoint", "fullscreen", fullscreen ? "1" : "0");
     ini_set("starpoint", "dxvk_hud", dxvk_hud ? "1" : "0");
     ini_set("starpoint", "kb_controls", kb_controls ? "1" : "0");
+    ini_set("starpoint", "portable_cdn", portable_cdn ? "1" : "0");
     if (server_url && server_url[0]) ini_set("starpoint", "server_url", server_url);
     if (cdn_url && cdn_url[0]) ini_set("starpoint", "cdn_url", cdn_url);
     ensure_default_controls_section();
     update_application_xml(w, h, borderless, fullscreen);
+
+    if (portable_cdn && !setup_portable_cdn()) {
+        return 0;
+    }
+
+    {
+        wchar_t mod_err[512] = {0};
+        int mod_deferred = 0;
+        if (!mods_apply_if_needed(portable_cdn, mod_err, 512, &mod_deferred)) {
+            MessageBoxW(NULL, mod_err, L"Mod Apply Failed", MB_ICONERROR);
+            return 0;
+        }
+    }
 
     if (dxvk_hud) {
         SetEnvironmentVariableW(L"DXVK_HUD", L"api,fps");
@@ -291,6 +390,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_updating = 1;
                 select_matching_preset(w, h);
                 g_updating = 0;
+            } else if (id == ID_PORTABLE_CDN) {
+                refresh_mods_summary();
+            } else if (id == ID_MODS) {
+                int portable_cdn = (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                mods_open_dialog(hwnd, portable_cdn);
+                refresh_mods_summary();
             } else if (id == ID_FIT) {
                 SendMessageW(g_hFullscreen, BM_SETCHECK, BST_UNCHECKED, 0);
                 fit_to_screen();
@@ -305,10 +410,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int fullscreen = (SendMessageW(g_hFullscreen, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 int hud = (SendMessageW(g_hHud, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 int kb = (SendMessageW(g_hKb, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                int portable_cdn = (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 char srv[512], cdn[512];
                 get_edit_utf8(g_hServer, srv, sizeof(srv));
                 get_edit_utf8(g_hCdn, cdn, sizeof(cdn));
-                if (launch_game(w, h, borderless, fullscreen, hud, kb, srv, cdn)) {
+                if (launch_game(w, h, borderless, fullscreen, hud, kb, portable_cdn, srv, cdn)) {
                     PostQuitMessage(0);
                 }
             } else if (id == ID_QUIT) {
@@ -338,13 +444,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     (void)hPrev;
     init_paths();
 
-    char wbuf[32], hbuf[32], bbuf[16], fsbuf[16], hudbuf[16], kbbuf[16], srv[512], cdn[512];
+    char wbuf[32], hbuf[32], bbuf[16], fsbuf[16], hudbuf[16], kbbuf[16], pcdnbuf[16], srv[512], cdn[512];
     ini_get("starpoint", "width", "540", wbuf, sizeof(wbuf));
     ini_get("starpoint", "height", "960", hbuf, sizeof(hbuf));
     ini_get("starpoint", "borderless", "0", bbuf, sizeof(bbuf));
     ini_get("starpoint", "fullscreen", "0", fsbuf, sizeof(fsbuf));
     ini_get("starpoint", "dxvk_hud", "0", hudbuf, sizeof(hudbuf));
     ini_get("starpoint", "kb_controls", "1", kbbuf, sizeof(kbbuf));
+    ini_get("starpoint", "portable_cdn", "0", pcdnbuf, sizeof(pcdnbuf));
     ini_get("starpoint", "server_url", "http://127.0.0.1:8000", srv, sizeof(srv));
     ini_get("starpoint", "cdn_url", "http://127.0.0.1:8000/patch/Live/2.0.0", cdn, sizeof(cdn));
 
@@ -354,12 +461,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     int cur_fullscreen = (strcmp(fsbuf, "1") == 0);
     int cur_hud = (strcmp(hudbuf, "1") == 0);
     int cur_kb = (strcmp(kbbuf, "0") != 0);
+    int cur_portable_cdn = (strcmp(pcdnbuf, "1") == 0);
 
     if (lpCmdLine && wcsstr(lpCmdLine, L"--direct")) {
-        return launch_game(cur_w, cur_h, cur_borderless, cur_fullscreen, cur_hud, cur_kb, srv, cdn) ? 0 : 1;
+        return launch_game(cur_w, cur_h, cur_borderless, cur_fullscreen, cur_hud, cur_kb, cur_portable_cdn, srv, cdn) ? 0 : 1;
     }
 
-    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES };
+    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
 
     WNDCLASSEXW wc = {0};
@@ -373,7 +481,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     wc.lpszClassName = L"WFStarpointLauncher";
     RegisterClassExW(&wc);
 
-    int win_w = 460, win_h = 468;
+    int win_w = 460, win_h = 532;
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT wr = { 0, 0, win_w, win_h };
     AdjustWindowRect(&wr, style, FALSE);
@@ -412,11 +520,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
 
     g_hBorderless = add_ctrl(hwnd, font, L"BUTTON", L"Borderless window (removes titlebar/borders)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, x, y, cw, 22, ID_BORDERLESS);
     y += 24;
-    g_hFullscreen = add_ctrl(hwnd, font, L"BUTTON", L"Borderless fullscreen (native monitor, centered 9:16)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, x, y, cw, 22, ID_FULLSCREEN);
+    g_hFullscreen = add_ctrl(hwnd, font, L"BUTTON", L"Borderless fullscreen (native monitor, widescreen)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, x, y, cw, 22, ID_FULLSCREEN);
     y += 24;
     g_hHud = add_ctrl(hwnd, font, L"BUTTON", L"Show DXVK Vulkan FPS overlay (DXVK_HUD)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, x, y, cw, 22, ID_DXVK_HUD);
     y += 24;
     g_hKb = add_ctrl(hwnd, font, L"BUTTON", L"Enable keyboard controls (toggle live with F1)", BS_AUTOCHECKBOX | WS_TABSTOP, 0, x, y, cw, 22, ID_KB_CONTROLS);
+    y += 24;
+    g_hPortableCdn = add_ctrl(hwnd, font, L"BUTTON", L"Download game data (CDN) next to WorldFlipper.exe", BS_AUTOCHECKBOX | WS_TABSTOP, 0, x, y, cw, 22, ID_PORTABLE_CDN);
     y += 26;
 
     add_ctrl(hwnd, font, L"STATIC",
@@ -431,7 +541,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     y += 32;
     add_ctrl(hwnd, font, L"STATIC", L"CDN URL:", 0, 0, x, y + 4, 82, 20, 0);
     g_hCdn = add_ctrl(hwnd, font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 86, y, cw - 86, 24, ID_CDN_URL);
-    y += 42;
+    y += 38;
+
+    g_hModsBtn = add_ctrl(hwnd, font, L"BUTTON", L"Mods...", BS_PUSHBUTTON | WS_TABSTOP, 0, x, y, 132, 28, ID_MODS);
+    g_hModsStatus = add_ctrl(hwnd, font, L"STATIC", L"", SS_CENTERIMAGE, 0, x + 142, y, cw - 142, 28, ID_MODS_STATUS);
+    y += 40;
 
     add_ctrl(hwnd, fontBold, L"BUTTON", L"Launch World Flipper", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, x, y, cw - 110, 36, ID_LAUNCH);
     add_ctrl(hwnd, font, L"BUTTON", L"Quit", BS_PUSHBUTTON | WS_TABSTOP, 0, x + cw - 98, y, 98, 36, ID_QUIT);
@@ -441,8 +555,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     SendMessageW(g_hFullscreen, BM_SETCHECK, cur_fullscreen ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_hHud, BM_SETCHECK, cur_hud ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_hKb, BM_SETCHECK, cur_kb ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_hPortableCdn, BM_SETCHECK, cur_portable_cdn ? BST_CHECKED : BST_UNCHECKED, 0);
     set_edit_utf8(g_hServer, srv);
     set_edit_utf8(g_hCdn, cdn);
+    refresh_mods_summary();
 
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);

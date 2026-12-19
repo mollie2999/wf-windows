@@ -13,7 +13,7 @@ Native Windows x64 Adobe AIR captive-runtime wrapper for **World Flipper Global 
 | `anes-stubs/` | 13 Windows x64 stub ANEs (`InAppBilling`, `screen`, `gxshield`, `PushService`, `SingularSdk`, etc.) |
 | `common/` | Shared FRE helpers (`fre_helpers.h`, `fre64.def`, `libfre64.a`) |
 | `app/` | `application.xml` descriptor and game executable resource file (`game_res.rc`) |
-| `launcher/` | Win32 GUI launcher (`WorldFlipperLauncher.exe`) for resolution scaling, borderless fullscreen, DXVK HUD, and keyboard controls |
+| `launcher/` | Win32 GUI launcher (`WorldFlipperLauncher.exe`) for resolution scaling, borderless fullscreen, DXVK HUD, keyboard controls, and client-side mod management (`mods\*.zip`) |
 | `scripts/` | SWF patcher (`patch_swf_medium.py`), packaging (`package.sh`), EXE branding (`brand_game_exe.sh`, `patch_exe_res.c`), Wine runner (`run-wine.sh`), and friend-zip builder (`build-dist.sh`) |
 | `docs/` | ANE constants and port notes |
 
@@ -64,7 +64,7 @@ This outputs all 15 `.ane` archives into `/home/theo/wf-windows-build/ext/`.
 ./scripts/package.sh
 ```
 
-This copies the captive AIR `win64` runtime, applies `scripts/patch_swf_medium.py` (selects `ImageScale.Medium`, keeps widescreen native aspect ratio without portrait swap, and centers story portraits/dialogue balloons), brands `WorldFlipper.exe`, builds `WorldFlipperLauncher.exe`, unpacks all ANEs, and writes a default `starpoint.ini`.
+This copies the captive AIR `win64` runtime, applies `scripts/patch_swf_medium.py` (selects `ImageScale.Medium`, keeps widescreen native aspect ratio without portrait swap, centers story portraits/dialogue balloons, and widens clipped widescreen UI/backgrounds), brands `WorldFlipper.exe`, builds `WorldFlipperLauncher.exe`, unpacks all ANEs, and writes a default `starpoint.ini`.
 
 ### 4. Build a shareable zip (optional)
 
@@ -99,6 +99,7 @@ kb_controls=1
   - `Q` / `Left`, `E` / `Right`: Left / right side flip
   - `1` / `2` / `3`: Unit skills 1 / 2 / 3 (click + swipe up)
   - Normalized hit positions can be tuned under `[controls]` in `starpoint.ini`.
+- **Mods:** Click `Mods...` in the launcher to add/enable/reorder Starpoint-format mod `.zip` files (`production/<bucket>/<2hex>/<hash>`). Mods are stored under `mods\` next to `WorldFlipper.exe` and applied client-side with automatic vanilla backups in `mods\.backup\` so disabling, reordering, or clicking `Restore Vanilla` cleanly reverts them (and base game version updates discard stale backups automatically).
 - **Account ID & logs:** Stored in `%APPDATA%\com.kakaogames.wdfp\starpoint_device.txt`; runtime log is written to `wf_windows.log` beside `WorldFlipper.exe`.
 
 ## Server Compatibility

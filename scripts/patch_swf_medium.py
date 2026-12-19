@@ -1,19 +1,44 @@
 #!/usr/bin/env python3
-"""Patch World Flipper 0.0.81 SWF:
+"""Patch World Flipper 0.0.81 SWF for Windows / Starpoint:
 1. ScreenSizeSection.get_imageScale() always returns ImageScale.Medium (1.0x),
    matching Starpoint CDN's medium_upload assets regardless of window height.
 2. ScreenSizeSection getNativeScreenSize() (#30497) no longer swaps width/height
    when width > height, so widescreen/borderless fullscreen centers cleanly at
    full height instead of cropping 1080x1920 at (0,0).
-3. Story portrait offset (#78338 setCharacterPosition) and message balloon
-   offsetX (#78456) are forced to 0.0 so characters and dialogue balloons stay
-   centered inside the 9:16 play column instead of drifting off-screen in
-   widescreen/fullscreen.
+3. Story portrait offset (#78338) and message balloon offsetX (#78456) are forced
+   to 0.0 so characters and dialogue balloons stay centered in the 9:16 column.
+4. Full-width widescreen UI/background fixes (ABC Tag 323 / boot_ffc6):
+   - FillImage.iinit (#86607): widen tiled kind="fill" backgrounds (width >= 700,
+     leaving small <= 402.5 widgets untouched) to 4800px. Fixes Loading screen
+     (loading_bg_panel), Story message window & bg (darken_tile), Units status
+     panel (quest_bg_panel), Mana Board learn window, Character detail, Comic
+     detail header, Hard Multi gradation, etc.
+   - MinigameView.run (#74228) & readyForeground (#74229): widen Now Downloading
+     background fills and RenderTexture from hardcoded 1440px to
+     clamp(maxRect.width, 1440, 4096) so the right side has no dark void.
+   - CharacterScene.setupBackground (#63434): extend the tilted menu_background
+     mask_image and shadow_white_210 along their -15 deg axis so the Units
+     diagonal white panel spans edge-to-edge without cutting off on the left.
+   - CharacterSceneBackgroundView.run (#62725): add edge-to-edge bilinear
+     backdrops behind the centered pixel-art platform and blurry background.
+   - ComicListView.getTownBackgroundAreaX (#65033): center the 4200px town map
+     across the viewport instead of anchoring at width/5 (fixes left white gap
+     on Flipper World).
+   - MessageWindowView.run (#78521): widen shadow_top_60 to maxRect.x / width.
+   - StoryBackgroundView.change (#78260): maintain an ambient full-screen
+     bilinear backdrop (color 0x888888) behind the crisp 6x story background.
+   - EncyclopediaTopView.run (#65466) & QuestLikeSceneTemplateView
+     .backgroundImageLoaded (#85216): add ambient full-width bilinear backdrop
+     (color 0x888888) behind centered 1440px header banners (Flipperpedia +
+     all Encyclopedia/Event/Shop template screens).
+   - TitleView.run (#79080): add full-screen sky-to-plaza gradient Quad behind
+     the title key visual instead of black pillarbox bars.
 """
 import struct
 import sys
 import zlib
 
+# Original fixed-offset patches
 SIG_SCALE = bytes.fromhex(
     "d0 30 5e c7 d5 01 66 c7 d5 01 2f a2 01 0c 0b 00 00 "
     "60 f4 3e 66 b0 6a 48 10 07 00 00 60 f4 3e 66 af 6a 48"
@@ -23,17 +48,778 @@ OFF_SCALE = 24243365
 SIG_NOSWAP = bytes.fromhex("d1 d2 af 12 09 00 00 d2 74 d7 d1 74 d6 d3 74 d5")
 OFF_NOSWAP = 24243814
 
-# screenSize.orientX / screenSize.scale in #78338 (27 bytes -> pushbyte 0; convert_d; nop...)
 SIG_STORY_CHAR = bytes.fromhex(
     "5e c8 b8 01 66 c8 b8 01 66 84 d4 01 75 5e c8 b8 01 66 c8 b8 01 66 fd 25 75 a3 75"
 )
 OFF_STORY_CHAR = 30797372
 
-# screenSize.orientX / screenSize.scale; initproperty offsetX in #78456 (26+3 bytes)
 SIG_STORY_BALLOON = bytes.fromhex(
     "5e c8 b8 01 66 c8 b8 01 66 84 d4 01 75 5e c8 b8 01 66 c8 b8 01 66 fd 25 75 a3 68 fd 32"
 )
 OFF_STORY_BALLOON = 30805269
+
+# Opcode operand formats needed to walk & relocate AVM2 bytecode accurately
+OP_FORMATS = {
+    0x02: "", 0x03: "", 0x04: "u30", 0x05: "u30", 0x06: "u30", 0x07: "", 0x08: "u30", 0x09: "",
+    0x0C: "s24", 0x0D: "s24", 0x0E: "s24", 0x0F: "s24", 0x10: "s24", 0x11: "s24", 0x12: "s24",
+    0x13: "s24", 0x14: "s24", 0x15: "s24", 0x16: "s24", 0x17: "s24", 0x18: "s24", 0x19: "s24",
+    0x1A: "s24", 0x1B: "switch", 0x1C: "", 0x1D: "", 0x1E: "", 0x1F: "", 0x20: "", 0x21: "",
+    0x23: "", 0x24: "u8", 0x25: "u30", 0x26: "", 0x27: "", 0x28: "", 0x29: "", 0x2A: "",
+    0x2B: "", 0x2C: "u30", 0x2D: "u30", 0x2E: "u30", 0x2F: "u30", 0x30: "", 0x31: "u30",
+    0x32: "u30,u30", 0x40: "u30", 0x41: "u30", 0x42: "u30", 0x43: "u30,u30", 0x44: "u30,u30",
+    0x45: "u30,u30", 0x46: "u30,u30", 0x47: "", 0x48: "", 0x49: "u30", 0x4A: "u30,u30",
+    0x4C: "u30,u30", 0x4E: "u30,u30", 0x4F: "u30,u30", 0x53: "u30", 0x55: "u30", 0x56: "u30",
+    0x57: "", 0x58: "u30", 0x59: "u30", 0x5A: "u30", 0x5D: "u30", 0x5E: "u30", 0x5F: "u30",
+    0x60: "u30", 0x61: "u30", 0x62: "u30", 0x63: "u30", 0x64: "", 0x65: "u8", 0x66: "u30",
+    0x68: "u30", 0x6A: "u30", 0x6C: "u30", 0x6D: "u30", 0x6E: "u30", 0x6F: "u30", 0x70: "",
+    0x71: "", 0x72: "", 0x73: "", 0x74: "", 0x75: "", 0x76: "", 0x77: "", 0x78: "",
+    0x80: "u30", 0x82: "", 0x85: "", 0x86: "u30", 0x87: "", 0x90: "", 0x91: "", 0x92: "u30",
+    0x93: "", 0x94: "u30", 0x95: "", 0x96: "", 0x97: "", 0xA0: "", 0xA1: "", 0xA2: "", 0xA3: "",
+    0xA4: "", 0xA5: "", 0xA6: "", 0xA7: "", 0xA8: "", 0xA9: "", 0xAA: "", 0xAB: "", 0xAC: "",
+    0xAD: "", 0xAE: "", 0xAF: "", 0xB0: "", 0xB1: "", 0xB2: "u30", 0xB3: "", 0xB4: "",
+    0xC0: "", 0xC1: "", 0xC2: "u30", 0xC3: "u30", 0xC4: "", 0xC5: "", 0xC6: "", 0xC7: "",
+    0xD0: "", 0xD1: "", 0xD2: "", 0xD3: "", 0xD4: "", 0xD5: "", 0xD6: "", 0xD7: "",
+    0xEF: "debug", 0xF0: "u30", 0xF1: "u30", 0xF2: "u30",
+}
+
+
+def enc_u30(val: int) -> bytes:
+    assert 0 <= val <= 0xFFFFFFFF
+    out = bytearray()
+    while True:
+        b = val & 0x7F
+        val >>= 7
+        if val:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def enc_s32(val: int) -> bytes:
+    return enc_u30(val & 0xFFFFFFFF)
+
+
+def enc_s24(val: int) -> bytes:
+    assert -(1 << 23) <= val < (1 << 23), f"s24 out of range: {val}"
+    v = val & 0xFFFFFF
+    return bytes((v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF))
+
+
+class Rdr:
+    def __init__(self, buf: bytes, pos: int = 0):
+        self.buf = buf
+        self.p = pos
+
+    def u8(self) -> int:
+        v = self.buf[self.p]
+        self.p += 1
+        return v
+
+    def u16(self) -> int:
+        v = struct.unpack_from("<H", self.buf, self.p)[0]
+        self.p += 2
+        return v
+
+    def s24(self) -> int:
+        b0, b1, b2 = self.buf[self.p], self.buf[self.p + 1], self.buf[self.p + 2]
+        self.p += 3
+        v = b0 | (b1 << 8) | (b2 << 16)
+        return v - (1 << 24) if v & 0x800000 else v
+
+    def u30(self) -> int:
+        res = 0
+        shift = 0
+        for _ in range(5):
+            b = self.buf[self.p]
+            self.p += 1
+            res |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                break
+            shift += 7
+        return res & 0xFFFFFFFF
+
+    def s32(self) -> int:
+        v = self.u30()
+        return v - (1 << 32) if v & 0x80000000 else v
+
+
+def skip_traits(r: Rdr) -> None:
+    for _ in range(r.u30()):
+        r.u30()
+        kb = r.u8()
+        k = kb & 0x0F
+        if k in (0, 6):
+            r.u30(); r.u30()
+            if r.u30() != 0:
+                r.u8()
+        elif k in (1, 2, 3):
+            r.u30(); r.u30()
+        elif k in (4, 5):
+            r.u30(); r.u30()
+        else:
+            raise ValueError(f"Unknown trait kind {k}")
+        if (kb >> 4) & 0x4:
+            for _ in range(r.u30()):
+                r.u30()
+
+
+class Asm:
+    """Tiny AVM2 assembler with labels for clean, verified bytecode patches."""
+    def __init__(self, abc_ctx: "AbcContext"):
+        self.ctx = abc_ctx
+        self.ops = []  # (kind, payload)
+        self.labels = {}
+
+    def label(self, name: str) -> "Asm":
+        self.ops.append(("label", name))
+        return self
+
+    def emit(self, b: bytes) -> "Asm":
+        self.ops.append(("raw", b))
+        return self
+
+    def branch(self, opcode: int, target: str) -> "Asm":
+        self.ops.append(("br", (opcode, target)))
+        return self
+
+    def nop(self): return self.emit(b"\x02")
+    def pop(self): return self.emit(b"\x29")
+    def dup(self): return self.emit(b"\x2A")
+    def pushnull(self): return self.emit(b"\x20")
+    def pushtrue(self): return self.emit(b"\x26")
+    def pushfalse(self): return self.emit(b"\x27")
+    def pushbyte(self, v: int): return self.emit(bytes((0x24, v & 0xFF)))
+    def pushint_val(self, v: int): return self.emit(b"\x2D" + enc_u30(self.ctx.int_idx(v)))
+    def pushdbl_val(self, v: float): return self.emit(b"\x2F" + enc_u30(self.ctx.dbl_idx(v)))
+    def pushstr(self, s: str): return self.emit(b"\x2C" + enc_u30(self.ctx.str_idx(s)))
+    def convert_d(self): return self.emit(b"\x75")
+    def add(self): return self.emit(b"\xA0")
+    def subtract(self): return self.emit(b"\xA1")
+    def multiply(self): return self.emit(b"\xA2")
+    def divide(self): return self.emit(b"\xA3")
+    def getlocal(self, i: int):
+        if 0 <= i <= 3: return self.emit(bytes((0xD0 + i,)))
+        return self.emit(b"\x62" + enc_u30(i))
+    def setlocal(self, i: int):
+        if 0 <= i <= 3: return self.emit(bytes((0xD4 + i,)))
+        return self.emit(b"\x63" + enc_u30(i))
+    def findpropstrict(self, mn: int): return self.emit(b"\x5D" + enc_u30(mn))
+    def findproperty(self, mn: int): return self.emit(b"\x5E" + enc_u30(mn))
+    def getlex(self, mn: int): return self.emit(b"\x60" + enc_u30(mn))
+    def getproperty(self, mn: int): return self.emit(b"\x66" + enc_u30(mn))
+    def setproperty(self, mn: int): return self.emit(b"\x61" + enc_u30(mn))
+    def initproperty(self, mn: int): return self.emit(b"\x68" + enc_u30(mn))
+    def coerce(self, mn: int): return self.emit(b"\x80" + enc_u30(mn))
+    def callproperty(self, mn: int, argc: int): return self.emit(b"\x46" + enc_u30(mn) + enc_u30(argc))
+    def callpropvoid(self, mn: int, argc: int): return self.emit(b"\x4F" + enc_u30(mn) + enc_u30(argc))
+    def constructprop(self, mn: int, argc: int): return self.emit(b"\x4A" + enc_u30(mn) + enc_u30(argc))
+    def returnvalue(self): return self.emit(b"\x48")
+    def returnvoid(self): return self.emit(b"\x47")
+    def ifnlt(self, lbl: str): return self.branch(0x0C, lbl)
+    def iflt(self, lbl: str): return self.branch(0x15, lbl)
+    def ifge(self, lbl: str): return self.branch(0x18, lbl)
+    def ifgt(self, lbl: str): return self.branch(0x17, lbl)
+    def ifeq(self, lbl: str): return self.branch(0x13, lbl)
+    def ifne(self, lbl: str): return self.branch(0x14, lbl)
+    def jump(self, lbl: str): return self.branch(0x10, lbl)
+
+    def build(self) -> bytes:
+        pos = 0
+        self.labels = {}
+        for kind, payload in self.ops:
+            if kind == "label":
+                self.labels[payload] = pos
+            elif kind == "raw":
+                pos += len(payload)
+            elif kind == "br":
+                pos += 4
+        out = bytearray()
+        pos = 0
+        for kind, payload in self.ops:
+            if kind == "label":
+                continue
+            elif kind == "raw":
+                out.extend(payload)
+                pos += len(payload)
+            elif kind == "br":
+                op, tgt = payload
+                rel = self.labels[tgt] - (pos + 4)
+                out.append(op)
+                out.extend(enc_s24(rel))
+                pos += 4
+        return bytes(out)
+
+
+def parse_instructions(code: bytes):
+    r = Rdr(code, 0)
+    insns = []
+    while r.p < len(code):
+        start = r.p
+        op = r.u8()
+        fmt = OP_FORMATS.get(op)
+        if fmt is None:
+            raise ValueError(f"Unknown opcode {op:#x} at {start}")
+        refs = []  # (field_offset_in_code, base_for_rel, old_target)
+        if fmt == "u8":
+            r.u8()
+        elif fmt == "u30":
+            r.u30()
+        elif fmt == "u30,u30":
+            r.u30(); r.u30()
+        elif fmt == "s24":
+            fp = r.p
+            off = r.s24()
+            refs.append((fp, r.p, r.p + off))
+        elif fmt == "switch":
+            fp = r.p
+            dflt = r.s24()
+            refs.append((fp, start, start + dflt))
+            cnt = r.u30()
+            for _ in range(cnt + 1):
+                cfp = r.p
+                co = r.s24()
+                refs.append((cfp, start, start + co))
+        elif fmt == "debug":
+            r.u8(); r.u30(); r.u8(); r.u30()
+        insns.append((start, r.p, op, refs))
+    return insns
+
+
+def splice_and_relocate(code: bytes, at: int, delete_len: int, insert_bytes: bytes) -> bytes:
+    insns = parse_instructions(code)
+    boundaries = {s for s, _, _, _ in insns} | {len(code)}
+    end_del = at + delete_len
+    assert at in boundaries, f"splice start {at} not on instruction boundary"
+    assert end_del in boundaries, f"splice end {end_del} not on instruction boundary"
+
+    # Make sure no branch targets land inside the deleted region (strictly after at and before end_del)
+    if delete_len > 0:
+        for s, _, _, refs in insns:
+            for _, _, tgt in refs:
+                if at < tgt < end_del:
+                    raise ValueError(f"branch from {s} jumps into deleted range ({at}..{end_del}) at {tgt}")
+
+    delta = len(insert_bytes) - delete_len
+    def map_pos(p: int) -> int:
+        return p + delta if p >= end_del else p
+
+    new_code = bytearray()
+    for s, e, op, refs in insns:
+        if s == at:
+            new_code.extend(insert_bytes)
+        if at <= s < end_del:
+            continue
+        chunk = bytearray(code[s:e])
+        for fp, base, tgt in refs:
+            new_base = map_pos(base)
+            new_tgt = map_pos(tgt)
+            # If a branch jumps directly to `at` from before `at`, keep it targeting the start of inserted code
+            if tgt == at and s < at:
+                new_tgt = at
+            rel = new_tgt - new_base
+            chunk[fp - s:fp - s + 3] = enc_s24(rel)
+        new_code.extend(chunk)
+    if at == len(code):
+        new_code.extend(insert_bytes)
+
+    # Verify the resulting instruction stream parses cleanly and every branch lands on a boundary
+    new_insns = parse_instructions(bytes(new_code))
+    new_bounds = {s for s, _, _, _ in new_insns} | {len(new_code)}
+    for s, _, _, refs in new_insns:
+        for _, _, tgt in refs:
+            assert tgt in new_bounds, f"relocated branch from {s} lands at non-boundary {tgt}"
+    return bytes(new_code)
+
+
+class AbcContext:
+    def __init__(self, abc_bytes: bytes):
+        self.orig = abc_bytes
+        r = Rdr(abc_bytes, 0)
+        self.minor = r.u16()
+        self.major = r.u16()
+
+        self.ints_start = r.p
+        n = r.u30()
+        self.ints = [0] + [r.s32() for _ in range(max(0, n - 1))]
+        self.ints_end = r.p
+        self.extra_ints = []
+
+        self.uints_start = r.p
+        n = r.u30()
+        self.uints = [0] + [r.u30() for _ in range(max(0, n - 1))]
+        self.uints_end = r.p
+
+        self.dbls_start = r.p
+        n = r.u30()
+        self.dbls = [0.0]
+        for _ in range(max(0, n - 1)):
+            self.dbls.append(struct.unpack_from("<d", abc_bytes, r.p)[0])
+            r.p += 8
+        self.dbls_end = r.p
+        self.extra_dbls = []
+
+        self.strs_start = r.p
+        n = r.u30()
+        self.strs = [""]
+        for _ in range(max(0, n - 1)):
+            ln = r.u30()
+            self.strs.append(abc_bytes[r.p:r.p + ln].decode("utf-8", "replace"))
+            r.p += ln
+        self.strs_end = r.p
+
+        # Skip namespaces, ns_sets, multinames, methods, metadata, instances, classes, scripts
+        n = r.u30()
+        for _ in range(max(0, n - 1)): r.u8(); r.u30()
+        n = r.u30()
+        for _ in range(max(0, n - 1)):
+            for __ in range(r.u30()): r.u30()
+        n = r.u30()
+        for _ in range(max(0, n - 1)):
+            k = r.u8()
+            if k in (0x07, 0x0D, 0x09, 0x0E): r.u30(); r.u30()
+            elif k in (0x0F, 0x10, 0x1B, 0x1C): r.u30()
+            elif k == 0x1D:
+                r.u30()
+                for __ in range(r.u30()): r.u30()
+        mc = r.u30()
+        for _ in range(mc):
+            pc = r.u30(); r.u30()
+            for __ in range(pc): r.u30()
+            r.u30(); fl = r.u8()
+            if fl & 0x08:
+                for __ in range(r.u30()): r.u30(); r.u8()
+            if fl & 0x80:
+                for __ in range(pc): r.u30()
+        for _ in range(r.u30()):
+            r.u30()
+            for __ in range(r.u30()): r.u30(); r.u30()
+        cc = r.u30()
+        for _ in range(cc):
+            r.u30(); r.u30(); fl = r.u8()
+            if fl & 0x08: r.u30()
+            for __ in range(r.u30()): r.u30()
+            r.u30(); skip_traits(r)
+        for _ in range(cc):
+            r.u30(); skip_traits(r)
+        for _ in range(r.u30()):
+            r.u30(); skip_traits(r)
+
+        self.bodies_start = r.p
+        bc = r.u30()
+        self.bodies = []  # list of dicts preserving exact order
+        self.body_by_mid = {}
+        for _ in range(bc):
+            mid = r.u30()
+            ms = r.u30()
+            lc = r.u30()
+            isd = r.u30()
+            msd = r.u30()
+            clen = r.u30()
+            code = abc_bytes[r.p:r.p + clen]
+            r.p += clen
+            tail_start = r.p
+            ec = r.u30()
+            for __ in range(ec): r.u30(); r.u30(); r.u30(); r.u30(); r.u30()
+            skip_traits(r)
+            rec = {"mid": mid, "ms": ms, "lc": lc, "isd": isd, "msd": msd, "code": code, "ec": ec, "tail": abc_bytes[tail_start:r.p]}
+            self.bodies.append(rec)
+            self.body_by_mid[mid] = rec
+        assert r.p == len(abc_bytes), f"trailing ABC bytes: {len(abc_bytes) - r.p}"
+
+        self._int_map = {v: i for i, v in enumerate(self.ints) if i > 0}
+        self._dbl_map = {v: i for i, v in enumerate(self.dbls) if i > 0}
+        self._str_map = {v: i for i, v in enumerate(self.strs) if i > 0}
+
+    def int_idx(self, v: int) -> int:
+        if v in self._int_map:
+            return self._int_map[v]
+        idx = len(self.ints) + len(self.extra_ints)
+        self.extra_ints.append(v)
+        self._int_map[v] = idx
+        return idx
+
+    def dbl_idx(self, v: float) -> int:
+        if v in self._dbl_map:
+            return self._dbl_map[v]
+        idx = len(self.dbls) + len(self.extra_dbls)
+        self.extra_dbls.append(v)
+        self._dbl_map[v] = idx
+        return idx
+
+    def str_idx(self, s: str) -> int:
+        assert s in self._str_map, f"String not in ABC pool: {s!r}"
+        return self._str_map[s]
+
+    def rebuild(self) -> bytes:
+        out = bytearray()
+        out.extend(self.orig[:self.ints_start])
+        all_ints = self.ints[1:] + self.extra_ints
+        out.extend(enc_u30(len(all_ints) + 1))
+        for v in all_ints:
+            out.extend(enc_s32(v))
+        out.extend(self.orig[self.uints_start:self.dbls_start])
+        all_dbls = self.dbls[1:] + self.extra_dbls
+        out.extend(enc_u30(len(all_dbls) + 1))
+        for v in all_dbls:
+            out.extend(struct.pack("<d", v))
+        out.extend(self.orig[self.strs_start:self.bodies_start])
+        out.extend(enc_u30(len(self.bodies)))
+        for rec in self.bodies:
+            out.extend(enc_u30(rec["mid"]))
+            out.extend(enc_u30(rec["ms"]))
+            out.extend(enc_u30(rec["lc"]))
+            out.extend(enc_u30(rec["isd"]))
+            out.extend(enc_u30(rec["msd"]))
+            out.extend(enc_u30(len(rec["code"])))
+            out.extend(rec["code"])
+            out.extend(rec["tail"])
+        return bytes(out)
+
+
+def find_pattern(code: bytes, pat: bytes, label: str) -> int:
+    idx = code.find(pat)
+    assert idx != -1, f"Signature not found for {label}"
+    assert code.find(pat, idx + 1) == -1, f"Signature not unique for {label}"
+    return idx
+
+
+def patch_widescreen_abc(raw: bytearray) -> bytes:
+    # Locate DoABC tag 323 ("boot_ffc6")
+    nbits = raw[8] >> 3
+    rect_bytes = (5 + nbits * 4 + 7) // 8
+    pos = 8 + rect_bytes + 4
+    abc_idx = 0
+    target_span = None
+    while pos < len(raw):
+        tag_start = pos
+        hdr = struct.unpack_from("<H", raw, pos)[0]; pos += 2
+        code_t, length = hdr >> 6, hdr & 0x3F
+        if length == 0x3F:
+            length = struct.unpack_from("<I", raw, pos)[0]; pos += 4
+        if code_t == 82:
+            if abc_idx == 323:
+                nul = raw.index(b"\x00", pos + 4)
+                tname = raw[pos + 4:nul].decode("utf-8", "replace")
+                assert tname == "boot_ffc6", f"Expected boot_ffc6, got {tname}"
+                target_span = (tag_start, pos, pos + length, nul + 1)
+                break
+            abc_idx += 1
+        elif code_t == 0:
+            break
+        pos += length
+    assert target_span is not None, "DoABC boot_ffc6 (idx 323) not found"
+    tag_start, hdr_end, tag_end, abc_start = target_span
+    abc_prefix = bytes(raw[hdr_end:abc_start])
+    ctx = AbcContext(bytes(raw[abc_start:tag_end]))
+
+    # Known multiname IDs in abc 323 (verified against boot_ffc6)
+    MN_WIDTH = 146
+    MN_HEIGHT = 157
+    MN_X = 4854
+    MN_Y = 4855
+    MN_ALPHA = 4860
+    MN_COLOR = 139
+    MN_VISIBLE = 4850
+    MN_SCALEX = 8829
+    MN_SCALEY = 8830
+    MN_TEXTURE = 7941
+    MN_TEX_SMOOTH = 4910
+    MN_BILINEAR = 14259
+    MN_TEXSMOOTH_CLS = 4915
+    MN_IMAGE = 5091
+    MN_QUAD = 4764
+    MN_SET_VERTEX_COLOR = 54086
+    MN_ADD_CHILD_AT = 27879
+    MN_GET_CHILD_AT = 38107
+    MN_NUM_CHILDREN = 6231
+    MN_GET_BOUNDS = 5074
+    MN_GET_IMAGE = 5096
+    MN_ALIGN_PIVOT = 14933
+    MN_ALIGN = 4470
+    MN_CENTER = 4471
+    MN_TOP = 30752
+    MN_MAX_RECT = 27716
+    MN_BG_LAYER = 28595
+    MN_LAYER = 27779
+    MN_PX_BG_LAYER = 51280
+    MN_PX_BLUR_LAYER = 51314
+    MN_NORMAL_BG_WRAP = 51380
+    MN_BLUR_BG_WRAP = 51382
+    MN_BLUR_BG_IMG = 51383
+    MN_VIEW_ASSET = 31349
+    MN_BG_VIEW = 56865
+    MN_TOWN_BG_VIEW = 53066
+    MN_SIZE = 6189
+    MN_TEMPLATE_VIEW = 38812
+    MN_MSG_WINDOW = 60463
+    MN_MATH = 78
+    MN_MIN = 55
+    MN_MAX = 57
+    MN_CEIL = 4933
+    MN_LAYOUT = 27909
+    MN_GET_CONTAINER = 27766
+    MN_UI_CTR = 20511
+    MN_BASE_WIDTH = 63740
+
+    def emit_maxrect_prop(a: Asm, prop: int) -> None:
+        a.findproperty(MN_MAX_RECT).getproperty(MN_MAX_RECT).getproperty(prop)
+
+    # 1. FillImage.iinit (#86607): widen baseWidth >= 700 to 4800.0
+    rec = ctx.body_by_mid[86607]
+    assert rec["ec"] == 0
+    a = Asm(ctx)
+    a.getlocal(2).convert_d().pushdbl_val(700.0).iflt("skip_widen")
+    a.getlocal(2).convert_d().pushdbl_val(4800.0).ifge("skip_widen")
+    a.pushdbl_val(4800.0).setlocal(2)
+    a.label("skip_widen")
+    # Insert right after `constructsuper 1` (offset 15: 11 d0 d1 49 01)
+    assert rec["code"][11:15] == b"\xd0\xd1\x49\x01", "FillImage.iinit signature mismatch"
+    rec["code"] = splice_and_relocate(rec["code"], 15, 0, a.build())
+    rec["ms"] = max(rec["ms"], 4)
+
+    # 2. MinigameView.readyForeground (#74229): replace hardcoded `pushint 1440` with clamp(ceil(maxRect.width), 1440, 4096)
+    rec = ctx.body_by_mid[74229]
+    assert rec["ec"] == 0
+    pat_1440 = b"\xd1\x2d" + enc_u30(ctx.int_idx(1440)) + b"\x68" + enc_u30(MN_WIDTH)
+    off = find_pattern(rec["code"], pat_1440, "MinigameView.readyForeground 1440")
+    a = Asm(ctx)
+    a.getlocal(1)
+    a.getlex(MN_MATH)
+    a.pushdbl_val(4096.0)
+    a.getlex(MN_MATH)
+    a.pushdbl_val(1440.0)
+    a.getlex(MN_MATH)
+    emit_maxrect_prop(a, MN_WIDTH)
+    a.callproperty(MN_CEIL, 1)
+    a.callproperty(MN_MAX, 2)
+    a.callproperty(MN_MIN, 2)
+    a.initproperty(MN_WIDTH)
+    rec["code"] = splice_and_relocate(rec["code"], off, len(pat_1440), a.build())
+    rec["ms"] = max(rec["ms"], 12)
+
+    # 3. MinigameView.run (#74228): widen backgroundView children 0 & 1 (eaeaea / efe9e6 solid fills) to maxRect
+    rec = ctx.body_by_mid[74228]
+    assert rec["ec"] == 0
+    pat_mg_bg = (
+        b"\x5e" + enc_u30(MN_BG_LAYER) + b"\x66" + enc_u30(MN_BG_LAYER) +
+        b"\x5e" + enc_u30(MN_BG_VIEW) + b"\x66" + enc_u30(MN_BG_VIEW) +
+        b"\x4f" + enc_u30(151) + b"\x01"
+    )
+    off = find_pattern(rec["code"], pat_mg_bg, "MinigameView.run bgLayer.addChild")
+    tmp = rec["lc"]
+    rec["lc"] += 1
+    a = Asm(ctx)
+    a.findproperty(MN_BG_VIEW).getproperty(MN_BG_VIEW).getproperty(MN_NUM_CHILDREN).pushbyte(2).iflt("mg_done")
+    for ci in (0, 1):
+        a.findproperty(MN_BG_VIEW).getproperty(MN_BG_VIEW).pushbyte(ci).callproperty(MN_GET_CHILD_AT, 1).setlocal(tmp)
+        a.getlocal(tmp); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+        a.getlocal(tmp); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
+    a.label("mg_done")
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_mg_bg), 0, a.build())
+    rec["ms"] = max(rec["ms"], 8)
+
+    # 4. CharacterScene.setupBackground (#63434): extend mask_image (child 0) and shadow_white_210 (child 1)
+    #    along their -15 deg axis BEFORE addChildAt(quest_bg, 0) so the diagonal cut spans edge-to-edge
+    rec = ctx.body_by_mid[63434]
+    assert rec["ec"] == 0
+    pat_cs_end = b"\xd1\x24\x00\x4f" + enc_u30(MN_ADD_CHILD_AT) + b"\x02\x47"
+    off = find_pattern(rec["code"], pat_cs_end, "CharacterScene.setupBackground end")
+    tmp_c = rec["lc"]
+    tmp_e = rec["lc"] + 1
+    rec["lc"] += 2
+    a = Asm(ctx)
+    # bgContainer is already on top of the stack right before `getlocal 1; pushbyte 0; addChildAt 2`
+    a.dup().setlocal(tmp_c)
+    a.getlocal(tmp_c).getproperty(MN_NUM_CHILDREN).pushbyte(1).iflt("cs_skip_mask")
+    # mask_image (child 0): scaleX *= 3.0, shift (-2704.6, +724.7) along (-cos15, +sin15)
+    a.getlocal(tmp_c).pushbyte(0).callproperty(MN_GET_CHILD_AT, 1).setlocal(tmp_e)
+    a.getlocal(tmp_e).getlocal(tmp_e).getproperty(MN_X).pushdbl_val(2704.6).subtract().setproperty(MN_X)
+    a.getlocal(tmp_e).getlocal(tmp_e).getproperty(MN_Y).pushdbl_val(724.7).add().setproperty(MN_Y)
+    a.getlocal(tmp_e).getlocal(tmp_e).getproperty(MN_SCALEX).pushdbl_val(3.0).multiply().setproperty(MN_SCALEX)
+    a.label("cs_skip_mask")
+    a.getlocal(tmp_c).getproperty(MN_NUM_CHILDREN).pushbyte(2).iflt("cs_skip_shadow")
+    # shadow_white_210 (child 1): flipped a < 0, scaleX *= 3.0, shift (+2816.6, -754.7)
+    a.getlocal(tmp_c).pushbyte(1).callproperty(MN_GET_CHILD_AT, 1).setlocal(tmp_e)
+    a.getlocal(tmp_e).getlocal(tmp_e).getproperty(MN_X).pushdbl_val(2816.6).add().setproperty(MN_X)
+    a.getlocal(tmp_e).getlocal(tmp_e).getproperty(MN_Y).pushdbl_val(754.7).subtract().setproperty(MN_Y)
+    a.getlocal(tmp_e).getlocal(tmp_e).getproperty(MN_SCALEX).pushdbl_val(3.0).multiply().setproperty(MN_SCALEX)
+    a.label("cs_skip_shadow")
+    # Keep the original `getlocal 1; pushbyte 0; addChildAt 2; returnvoid` right after (consumes bgContainer)
+    rec["code"] = splice_and_relocate(rec["code"], off, 0, a.build())
+    rec["ms"] = max(rec["ms"], 11)
+
+    # 5. CharacterSceneBackgroundView.run (#62725): add edge-to-edge bilinear backdrop for normal & blurry platform bg
+    rec = ctx.body_by_mid[62725]
+    assert rec["ec"] == 0
+    pat_csb_end = b"\x5e" + enc_u30(51321)  # findproperty commandDeliver
+    off = find_pattern(rec["code"], pat_csb_end, "CharacterSceneBackgroundView.run commandDeliver")
+    t_img = rec["lc"]
+    t_bnd = rec["lc"] + 1
+    rec["lc"] += 2
+    a = Asm(ctx)
+    # Normal pixel-art background backdrop (bright stone tone, subtle 0xEEEEEE or clean 0xFFFFFF)
+    a.findproperty(MN_VIEW_ASSET).getproperty(MN_VIEW_ASSET).pushstr("scene/character/sprite_sheet-assets/background").callproperty(MN_GET_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_img)
+    a.findproperty(MN_NORMAL_BG_WRAP).getproperty(MN_NORMAL_BG_WRAP).findproperty(MN_PX_BG_LAYER).getproperty(MN_PX_BG_LAYER).callproperty(MN_GET_BOUNDS, 1).setlocal(t_bnd)
+    a.getlocal(t_img).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
+    a.getlocal(t_img); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+    a.getlocal(t_img).getlocal(t_bnd).getproperty(MN_Y).initproperty(MN_Y)
+    a.getlocal(t_img); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
+    a.getlocal(t_img).getlocal(t_bnd).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
+    a.findproperty(MN_PX_BG_LAYER).getproperty(MN_PX_BG_LAYER).getlocal(t_img).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    # Blurry background backdrop
+    a.findpropstrict(MN_IMAGE).findproperty(MN_BLUR_BG_IMG).getproperty(MN_BLUR_BG_IMG).getproperty(MN_TEXTURE).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_img)
+    a.findproperty(MN_BLUR_BG_WRAP).getproperty(MN_BLUR_BG_WRAP).findproperty(MN_PX_BLUR_LAYER).getproperty(MN_PX_BLUR_LAYER).callproperty(MN_GET_BOUNDS, 1).setlocal(t_bnd)
+    a.getlocal(t_img).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
+    a.getlocal(t_img); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+    a.getlocal(t_img).getlocal(t_bnd).getproperty(MN_Y).initproperty(MN_Y)
+    a.getlocal(t_img); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
+    a.getlocal(t_img).getlocal(t_bnd).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
+    a.findproperty(MN_PX_BLUR_LAYER).getproperty(MN_PX_BLUR_LAYER).getlocal(t_img).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    rec["code"] = splice_and_relocate(rec["code"], off, 0, a.build())
+    rec["ms"] = max(rec["ms"], 11)
+
+    # 6. ComicListView.getTownBackgroundAreaX (#65033): center the 4200px town map cleanly
+    rec = ctx.body_by_mid[65033]
+    assert rec["ec"] == 0
+    a = Asm(ctx)
+    a.getlocal(0).emit(b"\x30")  # pushscope
+    emit_maxrect_prop(a, MN_X)
+    a.findproperty(MN_TOWN_BG_VIEW).getproperty(MN_TOWN_BG_VIEW).getproperty(MN_SIZE).getproperty(MN_WIDTH)
+    a.pushdbl_val(1080.0).subtract().pushdbl_val(2.0).divide()
+    a.add().convert_d().returnvalue()
+    rec["code"] = a.build()
+    rec["ms"] = max(rec["ms"], 4)
+
+    # 7. MessageWindowView.run (#78521): widen shadow_top_60 (child 0 of messageWindow) to maxRect.x / width
+    rec = ctx.body_by_mid[78521]
+    assert rec["ec"] == 0
+    pat_mw_add = (
+        b"\x5e" + enc_u30(MN_BG_LAYER) + b"\x66" + enc_u30(MN_BG_LAYER) +
+        b"\x5e" + enc_u30(MN_MSG_WINDOW) + b"\x66" + enc_u30(MN_MSG_WINDOW) +
+        b"\x4f" + enc_u30(151) + b"\x01"
+    )
+    off = find_pattern(rec["code"], pat_mw_add, "MessageWindowView.run addChild")
+    tmp = rec["lc"]
+    rec["lc"] += 1
+    a = Asm(ctx)
+    a.findproperty(MN_MSG_WINDOW).getproperty(MN_MSG_WINDOW).getproperty(MN_NUM_CHILDREN).pushbyte(1).iflt("mw_done")
+    a.findproperty(MN_MSG_WINDOW).getproperty(MN_MSG_WINDOW).pushbyte(0).callproperty(MN_GET_CHILD_AT, 1).setlocal(tmp)
+    a.getlocal(tmp); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+    a.getlocal(tmp); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
+    a.label("mw_done")
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_mw_add), 0, a.build())
+    rec["ms"] = max(rec["ms"], 11)
+
+    # 8. StoryBackgroundView.change (#78260): maintain an ambient full-screen bilinear backdrop behind crisp 6x bg
+    rec = ctx.body_by_mid[78260]
+    assert rec["ec"] == 0
+    assert rec["code"][-1:] == b"\x47", "StoryBackgroundView.change must end with returnvoid"
+    t_bg = rec["lc"]
+    t_tex = rec["lc"] + 1
+    rec["lc"] += 2
+    a = Asm(ctx)
+    a.getlocal(4).getproperty(41).pushbyte(0).ifne("sb_hide")  # local4.index != 0 -> Option.None
+    a.getlocal(4).getproperty(75).pushbyte(0).getproperty(14).coerce(7810).setlocal(t_tex)  # Texture
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_NUM_CHILDREN).pushbyte(2).iflt("sb_create")
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushbyte(0).callproperty(MN_GET_CHILD_AT, 1).coerce(MN_IMAGE).setlocal(t_bg)
+    a.getlocal(t_bg).getlocal(t_tex).setproperty(MN_TEXTURE)
+    a.getlocal(t_bg).callpropvoid(29341, 0)  # readjustSize()
+    a.jump("sb_pos")
+    a.label("sb_create")
+    a.findpropstrict(MN_IMAGE).getlocal(t_tex).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_bg)
+    a.getlocal(t_bg).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
+    a.getlocal(t_bg).pushint_val(0x888888).initproperty(MN_COLOR)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(t_bg).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    a.label("sb_pos")
+    a.getlocal(t_bg); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+    a.getlocal(t_bg); emit_maxrect_prop(a, MN_Y); a.initproperty(MN_Y)
+    a.getlocal(t_bg); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
+    a.getlocal(t_bg); emit_maxrect_prop(a, MN_HEIGHT); a.initproperty(MN_HEIGHT)
+    a.getlocal(t_bg).pushtrue().initproperty(MN_VISIBLE)
+    a.jump("sb_done")
+    a.label("sb_hide")
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_NUM_CHILDREN).pushbyte(2).iflt("sb_done")
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushbyte(0).callproperty(MN_GET_CHILD_AT, 1).pushfalse().initproperty(MN_VISIBLE)
+    a.label("sb_done")
+    rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
+    rec["ms"] = max(rec["ms"], 6)
+
+    # 9. EncyclopediaTopView.run (#65466): add edge-to-edge bilinear backdrop behind centered 1440px top_background
+    rec = ctx.body_by_mid[65466]
+    assert rec["ec"] == 0
+    pat_ency = (
+        b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+        b"\x66" + enc_u30(MN_BG_LAYER) + b"\xd1\x24\x00\x4f" + enc_u30(MN_ADD_CHILD_AT) + b"\x02"
+    )
+    off = find_pattern(rec["code"], pat_ency, "EncyclopediaTopView.run top_background addChildAt")
+    t_bg = rec["lc"]
+    rec["lc"] += 1
+    a = Asm(ctx)
+    a.findpropstrict(MN_IMAGE).getlocal(1).getproperty(MN_TEXTURE).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_bg)
+    a.getlocal(t_bg).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
+    a.getlocal(t_bg).pushint_val(0x888888).initproperty(MN_COLOR)
+    a.getlocal(t_bg); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+    a.getlocal(t_bg).pushbyte(0).initproperty(MN_Y)
+    a.getlocal(t_bg); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
+    a.getlocal(t_bg).getlocal(1).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
+    a.findproperty(MN_TEMPLATE_VIEW).getproperty(MN_TEMPLATE_VIEW).getproperty(MN_BG_LAYER).getlocal(t_bg).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_ency), 0, a.build())
+    rec["ms"] = max(rec["ms"], 13)
+
+    # 10. QuestLikeSceneTemplateView.backgroundImageLoaded (#85216): fixes all 3 Encyclopedia list headers + Event/Shop templates
+    rec = ctx.body_by_mid[85216]
+    assert rec["ec"] == 0
+    assert rec["code"][-1:] == b"\x47", "QuestLikeSceneTemplateView.backgroundImageLoaded must end with returnvoid"
+    t_bg = rec["lc"]
+    rec["lc"] += 1
+    a = Asm(ctx)
+    a.findpropstrict(MN_IMAGE).getlocal(2).getproperty(MN_TEXTURE).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_bg)
+    a.getlocal(t_bg).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
+    a.getlocal(t_bg).pushint_val(0x888888).initproperty(MN_COLOR)
+    a.getlocal(t_bg); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+    a.getlocal(t_bg).pushbyte(0).initproperty(MN_Y)
+    a.getlocal(t_bg); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
+    a.getlocal(t_bg).getlocal(2).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
+    a.findproperty(MN_BG_LAYER).getproperty(MN_BG_LAYER).getlocal(t_bg).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
+    rec["ms"] = max(rec["ms"], 6)
+
+    # 11. TitleView.run (#79080): full-screen sky-to-plaza gradient Quad behind keyVisualAnimation
+    rec = ctx.body_by_mid[79080]
+    assert rec["ec"] == 0
+    pat_title = (
+        b"\x5e" + enc_u30(27703) + b"\x66" + enc_u30(27703) +
+        b"\x5e" + enc_u30(MN_BG_LAYER) + b"\x66" + enc_u30(MN_BG_LAYER) +
+        b"\x4f" + enc_u30(151) + b"\x01"
+    )
+    off = find_pattern(rec["code"], pat_title, "TitleView.run backgroundLayer addChild")
+    t_q = rec["lc"]
+    rec["lc"] += 1
+    a = Asm(ctx)
+    a.findpropstrict(MN_QUAD)
+    emit_maxrect_prop(a, MN_WIDTH)
+    emit_maxrect_prop(a, MN_HEIGHT)
+    a.pushint_val(0x1684C8)
+    a.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+    a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+    a.getlocal(t_q); emit_maxrect_prop(a, MN_Y); a.initproperty(MN_Y)
+    a.getlocal(t_q).pushbyte(0).pushint_val(0x136EB0).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(1).pushint_val(0x136EB0).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(2).pushint_val(0x50739E).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(3).pushint_val(0x50739E).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.findproperty(MN_BG_LAYER).getproperty(MN_BG_LAYER).getlocal(t_q).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_title), 0, a.build())
+    rec["ms"] = max(rec["ms"], 10)
+
+    new_abc = ctx.rebuild()
+    new_tag_body = abc_prefix + new_abc
+    new_tag_hdr = struct.pack("<HI", (82 << 6) | 0x3F, len(new_tag_body))
+    new_raw = bytearray(raw[:tag_start]) + new_tag_hdr + new_tag_body + raw[tag_end:]
+    struct.pack_into("<I", new_raw, 4, len(new_raw))
+    return bytes(new_raw)
+
 
 def main() -> None:
     if len(sys.argv) != 3:
@@ -43,6 +829,7 @@ def main() -> None:
     assert data[:3] == b"CWS", "Expected CWS-compressed SWF"
     raw = bytearray(data[:8] + zlib.decompress(data[8:]))
 
+    # Original 4 fixed-offset patches
     assert bytes(raw[OFF_SCALE:OFF_SCALE + len(SIG_SCALE)]) == SIG_SCALE, "get_imageScale signature mismatch"
     assert raw[OFF_SCALE + 21] == 0xB0
     raw[OFF_SCALE + 21] = 0xAF
@@ -59,10 +846,14 @@ def main() -> None:
     assert raw.count(SIG_STORY_BALLOON) == 1, "story balloon signature not unique"
     raw[OFF_STORY_BALLOON:OFF_STORY_BALLOON + 26] = b"\x24\x00\x75" + b"\x02" * 23
 
-    out = bytes(raw[:8]) + zlib.compress(bytes(raw[8:]), level=6)
-    assert struct.unpack_from("<I", out, 4)[0] == len(raw)
+    # Widescreen UI & background patches inside DoABC boot_ffc6
+    patched_raw = patch_widescreen_abc(raw)
+
+    out = patched_raw[:8] + zlib.compress(patched_raw[8:], level=6)
+    assert struct.unpack_from("<I", out, 4)[0] == len(patched_raw)
     open(dst, "wb").write(out)
-    print(f"Patched Medium + widescreen no-swap + story centering: {dst} ({len(out)} bytes)")
+    print(f"Patched Medium + widescreen no-swap + story centering + 11 widescreen UI fixes: {dst} ({len(out)} bytes, raw {len(patched_raw)} bytes)")
+
 
 if __name__ == "__main__":
     main()

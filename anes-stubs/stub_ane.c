@@ -73,6 +73,7 @@ static FREObject fn_ret_str_desktop(FREContext ctx, void *functionData, uint32_t
 
 static int g_port_w = 540;
 static int g_port_h = 960;
+static int g_fullscreen = 0;
 static int g_hooks_installed = 0;
 static int g_kb_enabled = 1;
 static int g_resized_once = 0;
@@ -498,23 +499,45 @@ static void wf_ensure_window_setup(void) {
     }
 
     if (!g_resized_once) {
-        RECT cr;
-        if (GetClientRect(hwnd, &cr)) {
-            int cw = cr.right - cr.left;
-            int ch = cr.bottom - cr.top;
-            if (cw != g_port_w || ch != g_port_h) {
-                DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
-                DWORD exstyle = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                RECT wr = { 0, 0, g_port_w, g_port_h };
-                if (AdjustWindowRectEx(&wr, style, FALSE, exstyle)) {
-                    int ow = wr.right - wr.left;
-                    int oh = wr.bottom - wr.top;
-                    SetWindowPos(hwnd, NULL, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-                    wf_log(WF_ANE_ID, "resized window client %dx%d -> %dx%d (outer %dx%d)",
-                           cw, ch, g_port_w, g_port_h, ow, oh);
-                }
+        if (g_fullscreen) {
+            MONITORINFO mi;
+            memset(&mi, 0, sizeof(mi));
+            mi.cbSize = sizeof(mi);
+            HMONITOR hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+            int mx = 0, my = 0, mw = g_port_w, mh = g_port_h;
+            BOOL got = g_orig_GetMonitorInfoW ? g_orig_GetMonitorInfoW(hm, &mi) : GetMonitorInfoW(hm, &mi);
+            if (got) {
+                mx = mi.rcMonitor.left;
+                my = mi.rcMonitor.top;
+                mw = mi.rcMonitor.right - mi.rcMonitor.left;
+                mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
             }
+            LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            style &= ~(LONG_PTR)(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_BORDER);
+            style |= (LONG_PTR)(WS_POPUP | WS_VISIBLE);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            SetWindowPos(hwnd, HWND_TOP, mx, my, mw, mh, SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            wf_log(WF_ANE_ID, "snapped borderless fullscreen to monitor (%d,%d %dx%d)", mx, my, mw, mh);
             g_resized_once = 1;
+        } else {
+            RECT cr;
+            if (GetClientRect(hwnd, &cr)) {
+                int cw = cr.right - cr.left;
+                int ch = cr.bottom - cr.top;
+                if (cw != g_port_w || ch != g_port_h) {
+                    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+                    DWORD exstyle = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    RECT wr = { 0, 0, g_port_w, g_port_h };
+                    if (AdjustWindowRectEx(&wr, style, FALSE, exstyle)) {
+                        int ow = wr.right - wr.left;
+                        int oh = wr.bottom - wr.top;
+                        SetWindowPos(hwnd, NULL, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        wf_log(WF_ANE_ID, "resized window client %dx%d -> %dx%d (outer %dx%d)",
+                               cw, ch, g_port_w, g_port_h, ow, oh);
+                    }
+                }
+                g_resized_once = 1;
+            }
         }
     }
 
@@ -650,6 +673,20 @@ static void wf_install_screen_hooks(void) {
     if (w >= 240 && w <= 4096) g_port_w = w;
     if (h >= 320 && h <= 4096) g_port_h = h;
 
+    wf_read_ini("fullscreen", "0", buf, sizeof(buf));
+    g_fullscreen = (strcmp(buf, "1") == 0);
+
+    HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+    if (hUser32) {
+        typedef BOOL (WINAPI *pfnSetDpiCtx)(HANDLE);
+        typedef BOOL (WINAPI *pfnSetDpiAware)(void);
+        pfnSetDpiCtx fnCtx = (pfnSetDpiCtx)(void *)GetProcAddress(hUser32, "SetProcessDpiAwarenessContext");
+        if (!fnCtx || !fnCtx((HANDLE)(INT_PTR)-4)) {
+            pfnSetDpiAware fnAware = (pfnSetDpiAware)(void *)GetProcAddress(hUser32, "SetProcessDPIAware");
+            if (fnAware) fnAware();
+        }
+    }
+
     wf_read_ini("kb_controls", "1", buf, sizeof(buf));
     g_kb_enabled = (strcmp(buf, "0") != 0);
 
@@ -705,6 +742,12 @@ static FREObject fn_ret_str_success_json(FREContext ctx, void *functionData, uin
 #endif
 
 #if WF_STUB_PROFILE == WF_PROFILE_INAPPBILLING
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <windows.h>
+
 static FREObject fn_iab_true(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
     (void)ctx;
     (void)argv;
@@ -747,11 +790,141 @@ static FREObject fn_iab_setup(FREContext ctx, void *functionData, uint32_t argc,
     return fre_bool(1);
 }
 
+static unsigned long g_iab_tx_seq = 1;
+static char g_iab_last_pid[256] = "gs.kg.worldflipper.pakage_monthly";
+static char g_iab_last_txid[320] = "";
+
+static void iab_json_escape(const char *in, char *out, size_t out_cap) {
+    size_t j = 0;
+    for (size_t i = 0; in && in[i] && j + 2 < out_cap; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '"' || c == '\\') {
+            out[j++] = '\\';
+            out[j++] = (char)c;
+        } else if (c >= 0x20 && c < 0x7f) {
+            out[j++] = (char)c;
+        }
+    }
+    out[j] = '\0';
+}
+
+static int iab_append(char *buf, size_t cap, size_t *pos, const char *fmt, ...) {
+    if (*pos >= cap) return 0;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *pos, cap - *pos, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= cap - *pos) return 0;
+    *pos += (size_t)n;
+    return 1;
+}
+
 static FREObject fn_iab_get_products(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
+    (void)functionData;
+    static char json[32768];
+    size_t pos = 0;
+    uint32_t count = 0;
+    iab_append(json, sizeof(json), &pos, "{\"products\":[");
+
+    if (argc >= 1 && argv[0] != NULL) {
+        uint32_t len = 0;
+        if (FREGetArrayLength(argv[0], &len) == FRE_OK) {
+            for (uint32_t i = 0; i < len; i++) {
+                FREObject elem = NULL;
+                if (FREGetArrayElementAt(argv[0], i, &elem) != FRE_OK || elem == NULL) continue;
+                uint32_t slen = 0;
+                const uint8_t *sptr = NULL;
+                if (FREGetObjectAsUTF8(elem, &slen, &sptr) != FRE_OK || !sptr) continue;
+                char raw[256], esc[320];
+                size_t copy = slen < sizeof(raw) - 1 ? slen : sizeof(raw) - 1;
+                memcpy(raw, sptr, copy);
+                raw[copy] = '\0';
+                iab_json_escape(raw, esc, sizeof(esc));
+                wf_log(WF_ANE_ID, "  getProducts[%u] = \"%s\"", i, esc);
+                if (count > 0) iab_append(json, sizeof(json), &pos, ",");
+                iab_append(json, sizeof(json), &pos,
+                    "{\"id\":\"%s\",\"type\":\"inapp\",\"title\":\"%s\","
+                    "\"description\":\"Free mock purchase (Starpoint)\","
+                    "\"currencyCode\":\"USD\",\"currencySymbol\":\"$\","
+                    "\"price\":0,\"priceString\":\"FREE\","
+                    "\"locale\":\"en_US\",\"countryCode\":\"US\"}",
+                    esc, esc);
+                count++;
+            }
+        }
+    }
+
+    iab_append(json, sizeof(json), &pos, "]}");
+    wf_log(WF_ANE_ID, "call getProducts(argc=%u) -> dispatch inappbilling:products:loaded (%u items)", argc, count);
+    FREDispatchStatusEventAsync(ctx, (const uint8_t *)"inappbilling:products:loaded", (const uint8_t *)json);
+    return fre_bool(1);
+}
+
+static FREObject fn_iab_make_purchase(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
+    (void)functionData;
+    char pid[256] = "";
+    if (argc >= 1 && argv[0] != NULL) {
+        FREObject pidObj = NULL;
+        uint32_t slen = 0;
+        const uint8_t *sptr = NULL;
+        if (FREGetObjectProperty(argv[0], (const uint8_t *)"productId", &pidObj, NULL) == FRE_OK &&
+            pidObj != NULL && FREGetObjectAsUTF8(pidObj, &slen, &sptr) == FRE_OK && sptr) {
+            size_t copy = slen < sizeof(pid) - 1 ? slen : sizeof(pid) - 1;
+            memcpy(pid, sptr, copy);
+            pid[copy] = '\0';
+        } else if (FREGetObjectAsUTF8(argv[0], &slen, &sptr) == FRE_OK && sptr) {
+            size_t copy = slen < sizeof(pid) - 1 ? slen : sizeof(pid) - 1;
+            memcpy(pid, sptr, copy);
+            pid[copy] = '\0';
+        }
+    }
+    if (!pid[0]) {
+        snprintf(pid, sizeof(pid), "%s", g_iab_last_pid);
+    } else {
+        snprintf(g_iab_last_pid, sizeof(g_iab_last_pid), "%s", pid);
+    }
+
+    char esc_pid[320];
+    iab_json_escape(pid, esc_pid, sizeof(esc_pid));
+    unsigned long seq = g_iab_tx_seq++;
+    DWORD ticks = GetTickCount();
+    snprintf(g_iab_last_txid, sizeof(g_iab_last_txid), "mock:%lu:%s", (unsigned long)ticks + seq, esc_pid);
+
+    char json[2048];
+    snprintf(json, sizeof(json),
+        "{\"purchases\":[{\"productId\":\"%s\",\"quantity\":1,"
+        "\"transactionState\":\"transaction:purchased\","
+        "\"transactionId\":\"%s\","
+        "\"transactionTimestamp\":%llu,"
+        "\"transactionReceipt\":\"starpoint-mock-receipt\","
+        "\"originalMessage\":\"{}\","
+        "\"signature\":\"starpoint-mock-sig\"}]}",
+        esc_pid, g_iab_last_txid, (unsigned long long)time(NULL) * 1000ULL);
+
+    wf_log(WF_ANE_ID, "call makePurchase(pid=\"%s\") -> dispatch purchases:updated (tx=%s)", esc_pid, g_iab_last_txid);
+    FREDispatchStatusEventAsync(ctx, (const uint8_t *)"purchases:updated", (const uint8_t *)json);
+    return fre_bool(1);
+}
+
+static FREObject fn_iab_finish_purchase(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
     (void)functionData; (void)argv;
-    wf_log(WF_ANE_ID, "call getProducts(argc=%u) -> dispatch inappbilling:products:loaded (empty)", argc);
-    FREDispatchStatusEventAsync(ctx, (const uint8_t *)"inappbilling:products:loaded",
-                                (const uint8_t *)"{\"products\":[]}");
+    char json[1024];
+    snprintf(json, sizeof(json),
+        "{\"purchase\":{\"productId\":\"%s\",\"transactionId\":\"%s\",\"transactionState\":\"transaction:purchased\"}}",
+        g_iab_last_pid, g_iab_last_txid);
+    wf_log(WF_ANE_ID, "call finishPurchase(argc=%u) -> dispatch inappbilling:finish:success", argc);
+    FREDispatchStatusEventAsync(ctx, (const uint8_t *)"inappbilling:finish:success", (const uint8_t *)json);
+    return fre_bool(1);
+}
+
+static FREObject fn_iab_consume_purchase(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
+    (void)functionData; (void)argv;
+    char json[1024];
+    snprintf(json, sizeof(json),
+        "{\"purchase\":{\"productId\":\"%s\",\"transactionId\":\"%s\",\"transactionState\":\"transaction:purchased\"}}",
+        g_iab_last_pid, g_iab_last_txid);
+    wf_log(WF_ANE_ID, "call consumePurchase(argc=%u) -> dispatch inappbilling:consume:success", argc);
+    FREDispatchStatusEventAsync(ctx, (const uint8_t *)"inappbilling:consume:success", (const uint8_t *)json);
     return fre_bool(1);
 }
 
@@ -832,7 +1005,7 @@ static const FRENamedFunction g_functions[] = {
     { (const uint8_t *)"isChangePurchaseSupported","isChangePurchaseSupported",fn_ret_false },
     { (const uint8_t *)"isProductOverlaySupported","isProductOverlaySupported",fn_ret_false },
     { (const uint8_t *)"isProductViewSupported",   "isProductViewSupported",   fn_ret_false },
-    { (const uint8_t *)"canMakePayments",          "canMakePayments",          fn_ret_false },
+    { (const uint8_t *)"canMakePayments",          "canMakePayments",          fn_iab_true },
     { (const uint8_t *)"shouldAddPurchase",        "shouldAddPurchase",        fn_ret_false },
     { (const uint8_t *)"version",                  "version",                  fn_iab_version },
     { (const uint8_t *)"implementation",           "implementation",           fn_iab_impl },
@@ -843,10 +1016,10 @@ static const FRENamedFunction g_functions[] = {
     { (const uint8_t *)"activeProductIds",         "activeProductIds",         fn_iab_empty_array },
     { (const uint8_t *)"activeProducts",           "activeProducts",           fn_iab_empty_array },
     { (const uint8_t *)"getPendingPurchases",      "getPendingPurchases",      fn_iab_empty_array },
-    { (const uint8_t *)"makePurchase",             "makePurchase",             fn_ret_false },
+    { (const uint8_t *)"makePurchase",             "makePurchase",             fn_iab_make_purchase },
     { (const uint8_t *)"changePurchase",           "changePurchase",           fn_ret_false },
-    { (const uint8_t *)"finishPurchase",           "finishPurchase",           fn_ret_false },
-    { (const uint8_t *)"consumePurchase",          "consumePurchase",          fn_ret_false },
+    { (const uint8_t *)"finishPurchase",           "finishPurchase",           fn_iab_finish_purchase },
+    { (const uint8_t *)"consumePurchase",          "consumePurchase",          fn_iab_consume_purchase },
     { (const uint8_t *)"showProductOverlay",       "showProductOverlay",       fn_iab_null },
     { (const uint8_t *)"showProductView",          "showProductView",          fn_iab_null },
     { (const uint8_t *)"dismissProductOverlay",    "dismissProductOverlay",    fn_iab_null },
