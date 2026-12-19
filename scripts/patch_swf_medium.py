@@ -19,8 +19,9 @@
    - CharacterScene.setupBackground (#63434): extend the tilted menu_background
      mask_image and shadow_white_210 along their -15 deg axis so the Units
      diagonal white panel spans edge-to-edge without cutting off on the left.
-   - CharacterSceneBackgroundView.run (#62725): add edge-to-edge bilinear
-     backdrops behind the centered pixel-art platform and blurry background.
+   - CharacterSceneBackgroundView.run (#62725): add 1/6-scaled vertical
+     stone-gradient Quad behind normalBackgroundWrapper in pixelArtBackgroundLayer
+     (leaving pixelArtBlurryBackgroundLayer untouched).
    - ComicListView.getTownBackgroundAreaX (#65033): center the 4200px town map
      across the viewport instead of anchoring at width/5 (fixes left white gap
      on Flipper World).
@@ -28,9 +29,9 @@
    - StoryBackgroundView.change (#78260): maintain an ambient full-screen
      bilinear backdrop (color 0x888888) behind the crisp 6x story background.
    - EncyclopediaTopView.run (#65466) & QuestLikeSceneTemplateView
-     .backgroundImageLoaded (#85216): add ambient full-width bilinear backdrop
-     (color 0x888888) behind centered 1440px header banners (Flipperpedia +
-     all Encyclopedia/Event/Shop template screens).
+     .backgroundImageLoaded (#85216): fill outer backdrop with dark (0x0A0E14)
+     and fade centered 1440px header banners smoothly to dark at both sides
+     (Flipperpedia + all Encyclopedia/Event/Shop template screens).
    - TitleView.run (#79080): add full-screen sky-to-plaza gradient Quad behind
      the title key visual instead of black pillarbox bars.
 """
@@ -544,10 +545,7 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     MN_BG_LAYER = 28595
     MN_LAYER = 27779
     MN_PX_BG_LAYER = 51280
-    MN_PX_BLUR_LAYER = 51314
     MN_NORMAL_BG_WRAP = 51380
-    MN_BLUR_BG_WRAP = 51382
-    MN_BLUR_BG_IMG = 51383
     MN_VIEW_ASSET = 31349
     MN_BG_VIEW = 56865
     MN_TOWN_BG_VIEW = 53066
@@ -562,9 +560,60 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     MN_GET_CONTAINER = 27766
     MN_UI_CTR = 20511
     MN_BASE_WIDTH = 63740
+    MN_SET_VERTEX_ALPHA = 54214
+    MN_ADD_CHILD = 151
 
     def emit_maxrect_prop(a: Asm, prop: int) -> None:
         a.findproperty(MN_MAX_RECT).getproperty(MN_MAX_RECT).getproperty(prop)
+
+    def emit_fade_to_dark(a: Asm, img_reg: int, emit_layer, t_q: int, t_left: int, t_right: int, pfx: str, dark_rgb: int = 0x0A0E14, fade_w: float = 180.0) -> None:
+        """Fill background behind a centered banner with dark_rgb and fade both outer edges smoothly to dark_rgb."""
+        # Solid dark backdrop at index 0 spanning maxRect width and banner height
+        a.findpropstrict(MN_QUAD)
+        emit_maxrect_prop(a, MN_WIDTH)
+        a.getlocal(img_reg).getproperty(MN_HEIGHT)
+        a.pushint_val(dark_rgb)
+        a.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+        a.getlocal(t_q).getlocal(img_reg).getproperty(MN_Y).initproperty(MN_Y)
+        emit_layer(a); a.getlocal(t_q).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+
+        # Compute banner left/right edges; only add fade overlays when viewport is wider than the banner
+        a.getlocal(img_reg).getproperty(MN_X).convert_d()
+        a.getlocal(img_reg).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply()
+        a.subtract().setlocal(t_left)
+        a.getlocal(img_reg).getproperty(MN_X).convert_d()
+        a.getlocal(img_reg).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply()
+        a.add().setlocal(t_right)
+
+        # Left fade: [t_left - 2 .. t_left - 2 + fade_w], alpha 1 -> 0
+        a.getlocal(t_left); emit_maxrect_prop(a, MN_X); a.convert_d().ifgt(f"{pfx}_do_left")
+        a.jump(f"{pfx}_right")
+        a.label(f"{pfx}_do_left")
+        a.findpropstrict(MN_QUAD).pushdbl_val(fade_w).getlocal(img_reg).getproperty(MN_HEIGHT).pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q).getlocal(t_left).pushdbl_val(2.0).subtract().initproperty(MN_X)
+        a.getlocal(t_q).getlocal(img_reg).getproperty(MN_Y).initproperty(MN_Y)
+        a.getlocal(t_q).pushbyte(0).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(1).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(2).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(3).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+
+        # Right fade: [t_right + 2 - fade_w .. t_right + 2], alpha 0 -> 1
+        a.label(f"{pfx}_right")
+        emit_maxrect_prop(a, MN_X); a.convert_d(); emit_maxrect_prop(a, MN_WIDTH); a.convert_d().add()
+        a.getlocal(t_right).ifgt(f"{pfx}_do_right")
+        a.jump(f"{pfx}_done")
+        a.label(f"{pfx}_do_right")
+        a.findpropstrict(MN_QUAD).pushdbl_val(fade_w).getlocal(img_reg).getproperty(MN_HEIGHT).pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q).getlocal(t_right).pushdbl_val(fade_w - 2.0).subtract().initproperty(MN_X)
+        a.getlocal(t_q).getlocal(img_reg).getproperty(MN_Y).initproperty(MN_Y)
+        a.getlocal(t_q).pushbyte(0).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(1).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(2).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(3).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+        a.label(f"{pfx}_done")
 
     # 1. FillImage.iinit (#86607): widen baseWidth >= 700 to 4800.0
     rec = ctx.body_by_mid[86607]
@@ -650,33 +699,28 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     rec["code"] = splice_and_relocate(rec["code"], off, 0, a.build())
     rec["ms"] = max(rec["ms"], 11)
 
-    # 5. CharacterSceneBackgroundView.run (#62725): add edge-to-edge bilinear backdrop for normal & blurry platform bg
+    # 5. CharacterSceneBackgroundView.run (#62725): add clean stone-gradient Quad behind normalBackgroundWrapper
+    #    in pixelArtBackgroundLayer (note: parent pixelArtLayer has scale=6!). Do NOT touch pixelArtBlurryBackgroundLayer,
+    #    which sits above the scene and is toggled via blurryBackgroundImage.visible/alpha.
     rec = ctx.body_by_mid[62725]
     assert rec["ec"] == 0
     pat_csb_end = b"\x5e" + enc_u30(51321)  # findproperty commandDeliver
     off = find_pattern(rec["code"], pat_csb_end, "CharacterSceneBackgroundView.run commandDeliver")
-    t_img = rec["lc"]
-    t_bnd = rec["lc"] + 1
-    rec["lc"] += 2
+    t_q = rec["lc"]
+    rec["lc"] += 1
     a = Asm(ctx)
-    # Normal pixel-art background backdrop (bright stone tone, subtle 0xEEEEEE or clean 0xFFFFFF)
-    a.findproperty(MN_VIEW_ASSET).getproperty(MN_VIEW_ASSET).pushstr("scene/character/sprite_sheet-assets/background").callproperty(MN_GET_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_img)
-    a.findproperty(MN_NORMAL_BG_WRAP).getproperty(MN_NORMAL_BG_WRAP).findproperty(MN_PX_BG_LAYER).getproperty(MN_PX_BG_LAYER).callproperty(MN_GET_BOUNDS, 1).setlocal(t_bnd)
-    a.getlocal(t_img).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
-    a.getlocal(t_img); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
-    a.getlocal(t_img).getlocal(t_bnd).getproperty(MN_Y).initproperty(MN_Y)
-    a.getlocal(t_img); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
-    a.getlocal(t_img).getlocal(t_bnd).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
-    a.findproperty(MN_PX_BG_LAYER).getproperty(MN_PX_BG_LAYER).getlocal(t_img).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
-    # Blurry background backdrop
-    a.findpropstrict(MN_IMAGE).findproperty(MN_BLUR_BG_IMG).getproperty(MN_BLUR_BG_IMG).getproperty(MN_TEXTURE).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_img)
-    a.findproperty(MN_BLUR_BG_WRAP).getproperty(MN_BLUR_BG_WRAP).findproperty(MN_PX_BLUR_LAYER).getproperty(MN_PX_BLUR_LAYER).callproperty(MN_GET_BOUNDS, 1).setlocal(t_bnd)
-    a.getlocal(t_img).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
-    a.getlocal(t_img); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
-    a.getlocal(t_img).getlocal(t_bnd).getproperty(MN_Y).initproperty(MN_Y)
-    a.getlocal(t_img); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
-    a.getlocal(t_img).getlocal(t_bnd).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
-    a.findproperty(MN_PX_BLUR_LAYER).getproperty(MN_PX_BLUR_LAYER).getlocal(t_img).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    a.findpropstrict(MN_QUAD)
+    emit_maxrect_prop(a, MN_WIDTH); a.convert_d().pushdbl_val(6.0).divide()
+    emit_maxrect_prop(a, MN_HEIGHT); a.convert_d().pushdbl_val(6.0).divide()
+    a.pushint_val(0xE0E2DC)
+    a.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+    a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.convert_d().pushdbl_val(6.0).divide(); a.initproperty(MN_X)
+    a.getlocal(t_q); emit_maxrect_prop(a, MN_Y); a.convert_d().pushdbl_val(6.0).divide(); a.initproperty(MN_Y)
+    a.getlocal(t_q).pushbyte(0).pushint_val(0xCFD2CE).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(1).pushint_val(0xCFD2CE).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(2).pushint_val(0xE7E7E1).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(3).pushint_val(0xE7E7E1).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.findproperty(MN_PX_BG_LAYER).getproperty(MN_PX_BG_LAYER).getlocal(t_q).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
     rec["code"] = splice_and_relocate(rec["code"], off, 0, a.build())
     rec["ms"] = max(rec["ms"], 11)
 
@@ -746,7 +790,7 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
     rec["ms"] = max(rec["ms"], 6)
 
-    # 9. EncyclopediaTopView.run (#65466): add edge-to-edge bilinear backdrop behind centered 1440px top_background
+    # 9. EncyclopediaTopView.run (#65466): fade centered 1440px top_background smoothly to dark at both sides
     rec = ctx.body_by_mid[65466]
     assert rec["ec"] == 0
     pat_ency = (
@@ -754,37 +798,33 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
         b"\x66" + enc_u30(MN_BG_LAYER) + b"\xd1\x24\x00\x4f" + enc_u30(MN_ADD_CHILD_AT) + b"\x02"
     )
     off = find_pattern(rec["code"], pat_ency, "EncyclopediaTopView.run top_background addChildAt")
-    t_bg = rec["lc"]
-    rec["lc"] += 1
+    base = rec["lc"]
+    rec["lc"] += 3
     a = Asm(ctx)
-    a.findpropstrict(MN_IMAGE).getlocal(1).getproperty(MN_TEXTURE).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_bg)
-    a.getlocal(t_bg).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
-    a.getlocal(t_bg).pushint_val(0x888888).initproperty(MN_COLOR)
-    a.getlocal(t_bg); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
-    a.getlocal(t_bg).pushbyte(0).initproperty(MN_Y)
-    a.getlocal(t_bg); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
-    a.getlocal(t_bg).getlocal(1).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
-    a.findproperty(MN_TEMPLATE_VIEW).getproperty(MN_TEMPLATE_VIEW).getproperty(MN_BG_LAYER).getlocal(t_bg).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    emit_fade_to_dark(
+        a, 1,
+        lambda asm: asm.findproperty(MN_TEMPLATE_VIEW).getproperty(MN_TEMPLATE_VIEW).getproperty(MN_BG_LAYER),
+        base, base + 1, base + 2,
+        "ency"
+    )
     rec["code"] = splice_and_relocate(rec["code"], off + len(pat_ency), 0, a.build())
     rec["ms"] = max(rec["ms"], 13)
 
-    # 10. QuestLikeSceneTemplateView.backgroundImageLoaded (#85216): fixes all 3 Encyclopedia list headers + Event/Shop templates
+    # 10. QuestLikeSceneTemplateView.backgroundImageLoaded (#85216): fade centered Encyclopedia list + Event/Shop headers to dark
     rec = ctx.body_by_mid[85216]
     assert rec["ec"] == 0
     assert rec["code"][-1:] == b"\x47", "QuestLikeSceneTemplateView.backgroundImageLoaded must end with returnvoid"
-    t_bg = rec["lc"]
-    rec["lc"] += 1
+    base = rec["lc"]
+    rec["lc"] += 3
     a = Asm(ctx)
-    a.findpropstrict(MN_IMAGE).getlocal(2).getproperty(MN_TEXTURE).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_bg)
-    a.getlocal(t_bg).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
-    a.getlocal(t_bg).pushint_val(0x888888).initproperty(MN_COLOR)
-    a.getlocal(t_bg); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
-    a.getlocal(t_bg).pushbyte(0).initproperty(MN_Y)
-    a.getlocal(t_bg); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
-    a.getlocal(t_bg).getlocal(2).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
-    a.findproperty(MN_BG_LAYER).getproperty(MN_BG_LAYER).getlocal(t_bg).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    emit_fade_to_dark(
+        a, 2,
+        lambda asm: asm.findproperty(MN_BG_LAYER).getproperty(MN_BG_LAYER),
+        base, base + 1, base + 2,
+        "qst"
+    )
     rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
-    rec["ms"] = max(rec["ms"], 6)
+    rec["ms"] = max(rec["ms"], 8)
 
     # 11. TitleView.run (#79080): full-screen sky-to-plaza gradient Quad behind keyVisualAnimation
     rec = ctx.body_by_mid[79080]
