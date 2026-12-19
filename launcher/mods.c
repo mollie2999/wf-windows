@@ -214,7 +214,7 @@ static void delete_tree_w(const wchar_t *path) {
     size_t plen = wcslen(path);
     wchar_t *pat = (wchar_t *)malloc((plen + 4) * sizeof(wchar_t));
     if (!pat) return;
-    swprintf(pat, plen + 4, L"%s\\*", path);
+    swprintf(pat, plen + 4, L"%ls\\*", path);
 
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
@@ -225,7 +225,7 @@ static void delete_tree_w(const wchar_t *path) {
             size_t clen = plen + 2 + wcslen(fd.cFileName);
             wchar_t *child = (wchar_t *)malloc(clen * sizeof(wchar_t));
             if (!child) continue;
-            swprintf(child, clen, L"%s\\%s", path, fd.cFileName);
+            swprintf(child, clen, L"%ls\\%ls", path, fd.cFileName);
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                 delete_tree_w(child);
             } else {
@@ -288,7 +288,7 @@ static wchar_t *join_path_w(const wchar_t *base, const wchar_t *rel) {
     size_t bl = wcslen(base), rl = wcslen(rel);
     wchar_t *out = (wchar_t *)malloc((bl + rl + 2) * sizeof(wchar_t));
     if (!out) return NULL;
-    swprintf(out, bl + rl + 2, L"%s\\%s", base, rel);
+    swprintf(out, bl + rl + 2, L"%ls\\%ls", base, rel);
     return out;
 }
 
@@ -573,14 +573,14 @@ static void mod_meta_free(mod_meta_t *m) {
 
 static void resolve_download_dir(int portable_cdn, wchar_t *out, size_t cap) {
     if (portable_cdn) {
-        swprintf(out, cap, L"%s\\asset_download\\production---latest\\download", g_exe_dir);
+        swprintf(out, cap, L"%ls\\asset_download\\production---latest\\download", g_exe_dir);
         return;
     }
     wchar_t appdata[MAX_PATH] = {0};
     if (SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, appdata) == S_OK && appdata[0]) {
-        swprintf(out, cap, L"%s\\com.kakaogames.wdfp\\Local Store\\asset_download\\production---latest\\download", appdata);
+        swprintf(out, cap, L"%ls\\com.kakaogames.wdfp\\Local Store\\asset_download\\production---latest\\download", appdata);
     } else {
-        swprintf(out, cap, L"%s\\asset_download\\production---latest\\download", g_exe_dir);
+        swprintf(out, cap, L"%ls\\asset_download\\production---latest\\download", g_exe_dir);
     }
 }
 
@@ -589,7 +589,7 @@ static void read_base_version(const wchar_t *download_dir, wchar_t *out, size_t 
     size_t dl = wcslen(download_dir);
     wchar_t *info_path = (wchar_t *)malloc((dl + 32) * sizeof(wchar_t));
     if (!info_path) return;
-    swprintf(info_path, dl + 32, L"%s\\..\\info.json", download_dir);
+    swprintf(info_path, dl + 32, L"%ls\\..\\info.json", download_dir);
     char *buf = NULL;
     if (read_file_all_utf8(info_path, &buf, NULL) && buf) {
         const char *k = strstr(buf, "\"version\"");
@@ -665,7 +665,7 @@ static void load_mods_state(mod_list_t *list, mod_meta_t *meta, int count_assets
 
     /* 2. Discover any new *.zip files placed directly into mods\ (enabled by default). */
     wchar_t pat[MAX_PATH + 48];
-    swprintf(pat, sizeof(pat) / sizeof(wchar_t), L"%s\\*.zip", g_mods_dir);
+    swprintf(pat, sizeof(pat) / sizeof(wchar_t), L"%ls\\*.zip", g_mods_dir);
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
     if (h != INVALID_HANDLE_VALUE) {
@@ -919,11 +919,11 @@ static int extract_mod_zip_with_backup(
 void mods_init(const wchar_t *exe_dir) {
     wcsncpy(g_exe_dir, exe_dir, MAX_PATH - 1);
     g_exe_dir[MAX_PATH - 1] = L'\0';
-    swprintf(g_mods_dir, sizeof(g_mods_dir) / sizeof(wchar_t), L"%s\\mods", g_exe_dir);
-    swprintf(g_cfg_path, sizeof(g_cfg_path) / sizeof(wchar_t), L"%s\\mods.cfg", g_mods_dir);
-    swprintf(g_bak_dir, sizeof(g_bak_dir) / sizeof(wchar_t), L"%s\\.backup", g_mods_dir);
-    swprintf(g_bak_files, sizeof(g_bak_files) / sizeof(wchar_t), L"%s\\files", g_bak_dir);
-    swprintf(g_bak_manifest, sizeof(g_bak_manifest) / sizeof(wchar_t), L"%s\\manifest.txt", g_bak_dir);
+    swprintf(g_mods_dir, sizeof(g_mods_dir) / sizeof(wchar_t), L"%ls\\mods", g_exe_dir);
+    swprintf(g_cfg_path, sizeof(g_cfg_path) / sizeof(wchar_t), L"%ls\\mods.cfg", g_mods_dir);
+    swprintf(g_bak_dir, sizeof(g_bak_dir) / sizeof(wchar_t), L"%ls\\.backup", g_mods_dir);
+    swprintf(g_bak_files, sizeof(g_bak_files) / sizeof(wchar_t), L"%ls\\files", g_bak_dir);
+    swprintf(g_bak_manifest, sizeof(g_bak_manifest) / sizeof(wchar_t), L"%ls\\manifest.txt", g_bak_dir);
 }
 
 int mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, int *out_deferred) {
@@ -937,7 +937,7 @@ int mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, int
     wchar_t download_dir[MAX_PATH + 128];
     resolve_download_dir(portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
     wchar_t prod_dir[MAX_PATH + 160];
-    swprintf(prod_dir, sizeof(prod_dir) / sizeof(wchar_t), L"%s\\production", download_dir);
+    swprintf(prod_dir, sizeof(prod_dir) / sizeof(wchar_t), L"%ls\\production", download_dir);
 
     wchar_t base_ver[128];
     read_base_version(download_dir, base_ver, sizeof(base_ver) / sizeof(wchar_t));
@@ -1068,7 +1068,7 @@ void mods_get_summary(int portable_cdn, wchar_t *out_btn, size_t btn_cap, wchar_
         wchar_t download_dir[MAX_PATH + 128];
         resolve_download_dir(portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
         wchar_t prod_dir[MAX_PATH + 160];
-        swprintf(prod_dir, sizeof(prod_dir) / sizeof(wchar_t), L"%s\\production", download_dir);
+        swprintf(prod_dir, sizeof(prod_dir) / sizeof(wchar_t), L"%ls\\production", download_dir);
         if (list.count == 0) {
             swprintf(out_status, status_cap, L"No mods installed (Starpoint .zip archives)");
         } else if (!dir_exists_w(prod_dir) && enabled > 0) {
@@ -1135,7 +1135,7 @@ static void update_dlg_status(mod_dlg_ctx_t *ctx, const wchar_t *override_msg) {
     wchar_t download_dir[MAX_PATH + 128];
     resolve_download_dir(ctx->portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
     wchar_t prod_dir[MAX_PATH + 160];
-    swprintf(prod_dir, sizeof(prod_dir) / sizeof(wchar_t), L"%s\\production", download_dir);
+    swprintf(prod_dir, sizeof(prod_dir) / sizeof(wchar_t), L"%ls\\production", download_dir);
     if (!dir_exists_w(prod_dir)) {
         SetWindowTextW(ctx->hStatus, L"Game data not downloaded yet — enabled mods apply automatically after first download.");
     } else {

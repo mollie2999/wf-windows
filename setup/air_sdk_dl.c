@@ -217,7 +217,7 @@ static int extract_zip_needed(
 
     wchar_t msg[512];
     swprintf(msg, sizeof(msg) / sizeof(wchar_t),
-             L"[air-sdk] Extracting %u required file(s) to %s...", (unsigned)needed, dest_dir);
+             L"[air-sdk] Extracting %u required file(s) to %ls...", (unsigned)needed, dest_dir);
     if (log_cb) log_cb(cb_ctx, msg);
 
     mz_uint done = 0;
@@ -246,7 +246,7 @@ static int extract_zip_needed(
         for (wchar_t *p = rel_w; *p; p++) if (*p == L'/') *p = L'\\';
 
         wchar_t out_path[MAX_PATH + 512];
-        swprintf(out_path, sizeof(out_path) / sizeof(wchar_t), L"%s\\%s", dest_dir, rel_w);
+        swprintf(out_path, sizeof(out_path) / sizeof(wchar_t), L"%ls\\%ls", dest_dir, rel_w);
         air_ensure_parent(out_path);
 
         HANDLE hOut = CreateFileW(out_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);

@@ -84,8 +84,8 @@ static int sp_is_safe_rel(const char *rel) {
 int starpoint_is_present(const wchar_t *dir) {
     if (!dir || !dir[0]) return 0;
     wchar_t pkg[MAX_PATH + 64], srv[MAX_PATH + 64];
-    swprintf(pkg, sizeof(pkg) / sizeof(wchar_t), L"%s\\package.json", dir);
-    swprintf(srv, sizeof(srv) / sizeof(wchar_t), L"%s\\src\\server.ts", dir);
+    swprintf(pkg, sizeof(pkg) / sizeof(wchar_t), L"%ls\\package.json", dir);
+    swprintf(srv, sizeof(srv) / sizeof(wchar_t), L"%ls\\src\\server.ts", dir);
     return sp_file_exists(pkg) && sp_file_exists(srv);
 }
 
@@ -162,7 +162,7 @@ int starpoint_download_and_extract(
     }
 
     wchar_t zip_path[MAX_PATH + 96];
-    swprintf(zip_path, sizeof(zip_path) / sizeof(wchar_t), L"%s\\_starpoint_main.zip.part", dest_dir);
+    swprintf(zip_path, sizeof(zip_path) / sizeof(wchar_t), L"%ls\\_starpoint_main.zip.part", dest_dir);
     HANDLE hFile = CreateFileW(zip_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile == INVALID_HANDLE_VALUE) {
         swprintf(err_out, err_cap, L"Failed to create temp Starpoint zip (err %lu).", GetLastError());
@@ -299,7 +299,7 @@ int starpoint_download_and_extract(
         for (wchar_t *p = rel_w; *p; p++) if (*p == L'/') *p = L'\\';
 
         wchar_t out_path[MAX_PATH + 512];
-        swprintf(out_path, sizeof(out_path) / sizeof(wchar_t), L"%s\\%s", dest_dir, rel_w);
+        swprintf(out_path, sizeof(out_path) / sizeof(wchar_t), L"%ls\\%ls", dest_dir, rel_w);
         sp_ensure_parent(out_path);
 
         HANDLE hOut = CreateFileW(out_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -336,7 +336,7 @@ int starpoint_download_and_extract(
     DeleteFileW(zip_path);
 
     if (ok && log_cb) {
-        swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[starpoint] Extracted Starpoint server to %s", dest_dir);
+        swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[starpoint] Extracted Starpoint server to %ls", dest_dir);
         log_cb(cb_ctx, msg);
     }
     return ok;

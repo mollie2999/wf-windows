@@ -209,7 +209,7 @@ static int list_folder(HINTERNET hSession, const char *folder_id, gd_list_t *out
     wchar_t path[256];
     wchar_t fid_w[96] = {0};
     MultiByteToWideChar(CP_UTF8, 0, folder_id, -1, fid_w, 95);
-    swprintf(path, sizeof(path) / sizeof(wchar_t), L"/embeddedfolderview?id=%s#list", fid_w);
+    swprintf(path, sizeof(path) / sizeof(wchar_t), L"/embeddedfolderview?id=%ls#list", fid_w);
 
     DWORD status = 0;
     char *html = winhttp_get_text(hSession, L"drive.google.com", path, cancel_flag, &status);
@@ -289,7 +289,7 @@ static int download_drive_file(
     MultiByteToWideChar(CP_UTF8, 0, file_id, -1, fid_w, 95);
     wchar_t path[320];
     swprintf(path, sizeof(path) / sizeof(wchar_t),
-             L"/download?id=%s&export=download&confirm=t", fid_w);
+             L"/download?id=%ls&export=download&confirm=t", fid_w);
 
     HINTERNET hConn = WinHttpConnect(hSession, L"drive.usercontent.google.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (!hConn) {
@@ -319,7 +319,7 @@ static int download_drive_file(
     WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                         WINHTTP_HEADER_NAME_BY_INDEX, &status, &ssz, WINHTTP_NO_HEADER_INDEX);
     if (status < 200 || status >= 300) {
-        swprintf(err_out, err_cap, L"Google Drive returned HTTP %lu for file %s.", status, fid_w);
+        swprintf(err_out, err_cap, L"Google Drive returned HTTP %lu for file %ls.", status, fid_w);
         WinHttpCloseHandle(hReq);
         WinHttpCloseHandle(hConn);
         return 0;
@@ -364,7 +364,7 @@ static int download_drive_file(
     }
 
     wchar_t part_path[MAX_PATH + 332];
-    swprintf(part_path, sizeof(part_path) / sizeof(wchar_t), L"%s.part", dest_path);
+    swprintf(part_path, sizeof(part_path) / sizeof(wchar_t), L"%ls.part", dest_path);
 
     HANDLE hFile = CreateFileW(part_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hFile == INVALID_HANDLE_VALUE) {
@@ -478,7 +478,7 @@ int gdrive_download_cdn(
     for (size_t i = 0; i < root.count; i++) {
         if (root.items[i].is_folder && _wcsicmp(root.items[i].name, L"en") == 0) {
             strcpy(lang_id, root.items[i].id);
-            swprintf(base_out, sizeof(base_out) / sizeof(wchar_t), L"%s\\en", dest_dir);
+            swprintf(base_out, sizeof(base_out) / sizeof(wchar_t), L"%ls\\en", dest_dir);
             break;
         }
     }
@@ -500,7 +500,7 @@ int gdrive_download_cdn(
 
         gd_list_t files = {0};
         if (list_folder(hSession, subfolders.items[i].id, &files, cancel_flag)) {
-            swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[cdn]   %s: %u file(s)",
+            swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[cdn]   %ls: %u file(s)",
                      subfolders.items[i].name, (unsigned)files.count);
             if (log_cb) log_cb(cb_ctx, msg);
 
@@ -509,9 +509,9 @@ int gdrive_download_cdn(
                 gd_job_t jb;
                 memset(&jb, 0, sizeof(jb));
                 strcpy(jb.file_id, files.items[j].id);
-                swprintf(jb.rel, sizeof(jb.rel) / sizeof(wchar_t), L"%s\\%s",
+                swprintf(jb.rel, sizeof(jb.rel) / sizeof(wchar_t), L"%ls\\%ls",
                          subfolders.items[i].name, files.items[j].name);
-                swprintf(jb.dest, sizeof(jb.dest) / sizeof(wchar_t), L"%s\\%s\\%s",
+                swprintf(jb.dest, sizeof(jb.dest) / sizeof(wchar_t), L"%ls\\%ls\\%ls",
                          base_out, subfolders.items[i].name, files.items[j].name);
                 gd_jobs_push(&jobs, &jb);
             }
@@ -528,7 +528,7 @@ int gdrive_download_cdn(
     }
 
     ensure_dir_recursive(base_out);
-    swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[cdn] Queued %u CDN archive file(s) -> %s",
+    swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[cdn] Queued %u CDN archive file(s) -> %ls",
              (unsigned)jobs.count, base_out);
     if (log_cb) log_cb(cb_ctx, msg);
 
@@ -542,7 +542,7 @@ int gdrive_download_cdn(
         }
         int pct = 600 + (int)((i * 400) / jobs.count);
         wchar_t st[384];
-        swprintf(st, sizeof(st) / sizeof(wchar_t), L"CDN [%u/%u] %s",
+        swprintf(st, sizeof(st) / sizeof(wchar_t), L"CDN [%u/%u] %ls",
                  (unsigned)(i + 1), (unsigned)jobs.count, jobs.items[i].rel);
         if (progress_cb) progress_cb(cb_ctx, pct, st);
 
@@ -559,7 +559,7 @@ int gdrive_download_cdn(
                 break;
             }
             if (attempt < 3) {
-                swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[cdn] retry %d/3 for %s: %s",
+                swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[cdn] retry %d/3 for %ls: %ls",
                          attempt, jobs.items[i].rel, try_err);
                 if (log_cb) log_cb(cb_ctx, msg);
                 Sleep(1500 * (DWORD)attempt);
@@ -573,7 +573,7 @@ int gdrive_download_cdn(
         }
         total_bytes += sz;
         if (!skipped) {
-            swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[cdn] [%u/%u] OK (%.1f MiB): %s",
+            swprintf(msg, sizeof(msg) / sizeof(wchar_t), L"[cdn] [%u/%u] OK (%.1f MiB): %ls",
                      (unsigned)(i + 1), (unsigned)jobs.count,
                      (double)sz / (1024.0 * 1024.0), jobs.items[i].rel);
             if (log_cb) log_cb(cb_ctx, msg);
@@ -586,7 +586,7 @@ int gdrive_download_cdn(
 
     if (ok) {
         swprintf(msg, sizeof(msg) / sizeof(wchar_t),
-                 L"[cdn] Done! %u file(s) ready (%.2f GiB) in %s",
+                 L"[cdn] Done! %u file(s) ready (%.2f GiB) in %ls",
                  (unsigned)jobs.count, (double)total_bytes / (1024.0 * 1024.0 * 1024.0), base_out);
         if (log_cb) log_cb(cb_ctx, msg);
     }

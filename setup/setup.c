@@ -307,7 +307,7 @@ static void ensure_parent_w(const wchar_t *file_path) {
 static int copy_dir_recursive(const wchar_t *src, const wchar_t *dst, volatile LONG *cancel_flag) {
     ensure_dir_w(dst);
     wchar_t pattern[MAX_PATH + 128];
-    swprintf(pattern, sizeof(pattern) / sizeof(wchar_t), L"%s\\*", src);
+    swprintf(pattern, sizeof(pattern) / sizeof(wchar_t), L"%ls\\*", src);
     WIN32_FIND_DATAW fd;
     HANDLE hFind = FindFirstFileW(pattern, &fd);
     if (hFind == INVALID_HANDLE_VALUE) return 0;
@@ -317,8 +317,8 @@ static int copy_dir_recursive(const wchar_t *src, const wchar_t *dst, volatile L
         if (cancel_flag && InterlockedCompareExchange(cancel_flag, 0, 0)) { ok = 0; break; }
         if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
         wchar_t sc[MAX_PATH + 128], dc[MAX_PATH + 128];
-        swprintf(sc, sizeof(sc) / sizeof(wchar_t), L"%s\\%s", src, fd.cFileName);
-        swprintf(dc, sizeof(dc) / sizeof(wchar_t), L"%s\\%s", dst, fd.cFileName);
+        swprintf(sc, sizeof(sc) / sizeof(wchar_t), L"%ls\\%ls", src, fd.cFileName);
+        swprintf(dc, sizeof(dc) / sizeof(wchar_t), L"%ls\\%ls", dst, fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (!copy_dir_recursive(sc, dc, cancel_flag)) { ok = 0; break; }
         } else {
@@ -453,7 +453,7 @@ static int generate_icons_wic(const wchar_t *src_png, const wchar_t *icons_dir) 
                     IWICBitmapFrameEncode *encFrame = NULL;
                     IPropertyBag2 *props = NULL;
                     wchar_t out_png[MAX_PATH + 64];
-                    swprintf(out_png, sizeof(out_png) / sizeof(wchar_t), L"%s\\icon_%d.png", icons_dir, sz);
+                    swprintf(out_png, sizeof(out_png) / sizeof(wchar_t), L"%ls\\icon_%d.png", icons_dir, sz);
 
                     if (SUCCEEDED(IWICImagingFactory_CreateBitmapScaler(factory, &scaler)) &&
                         SUCCEEDED(IWICBitmapScaler_Initialize(scaler, (IWICBitmapSource *)frame, sz, sz, WICBitmapInterpolationModeFant)) &&
@@ -491,7 +491,7 @@ static int generate_icons_wic(const wchar_t *src_png, const wchar_t *icons_dir) 
     if (did_coinit) CoUninitialize();
 
     wchar_t ico_path[MAX_PATH + 64];
-    swprintf(ico_path, sizeof(ico_path) / sizeof(wchar_t), L"%s\\worldflipper.ico", icons_dir);
+    swprintf(ico_path, sizeof(ico_path) / sizeof(wchar_t), L"%ls\\worldflipper.ico", icons_dir);
 
     if (wic_ok) {
         HANDLE h = CreateFileW(ico_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -518,7 +518,7 @@ static int generate_icons_wic(const wchar_t *src_png, const wchar_t *icons_dir) 
         if (raw) {
             for (int i = 0; i < n_sizes; i++) {
                 wchar_t out_png[MAX_PATH + 64];
-                swprintf(out_png, sizeof(out_png) / sizeof(wchar_t), L"%s\\icon_%d.png", icons_dir, sizes[i]);
+                swprintf(out_png, sizeof(out_png) / sizeof(wchar_t), L"%ls\\icon_%d.png", icons_dir, sizes[i]);
                 CopyFileW(src_png, out_png, FALSE);
             }
             HANDLE h = CreateFileW(ico_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -737,7 +737,7 @@ static int run_python_patcher(const wchar_t *script_path, const wchar_t *src_swf
     static const wchar_t *const py_bins[] = { L"py", L"python", L"python3" };
     for (int i = 0; i < 3; i++) {
         wchar_t cmd[MAX_PATH * 3 + 64];
-        swprintf(cmd, sizeof(cmd) / sizeof(wchar_t), L"%s \"%s\" \"%s\" \"%s\"",
+        swprintf(cmd, sizeof(cmd) / sizeof(wchar_t), L"%ls \"%ls\" \"%ls\" \"%ls\"",
                  py_bins[i], script_path, src_swf, dst_swf);
         STARTUPINFOW si; PROCESS_INFORMATION pi;
         ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si); ZeroMemory(&pi, sizeof(pi));
@@ -747,10 +747,10 @@ static int run_python_patcher(const wchar_t *script_path, const wchar_t *src_swf
         GetExitCodeProcess(pi.hProcess, &exit_code);
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         if (exit_code == 0 && file_exists_w(dst_swf)) {
-            post_logf(hwnd, L"[swf] Patched fully (Medium scale + widescreen + 11 UI fixes) using %s.", py_bins[i]);
+            post_logf(hwnd, L"[swf] Patched fully (Medium scale + widescreen + 11 UI fixes) using %ls.", py_bins[i]);
             return 1;
         }
-        post_logf(hwnd, L"[swf] %s exited with code %lu; trying next Python launcher...", py_bins[i], exit_code);
+        post_logf(hwnd, L"[swf] %ls exited with code %lu; trying next Python launcher...", py_bins[i], exit_code);
     }
     post_log(hwnd, L"[swf] Python not available — falling back to built-in C widescreen patcher...");
     return 0;
@@ -903,14 +903,14 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
     post_log(hwnd, L"=== Starting World Flipper Installation ===");
 
     wchar_t captive_air[MAX_PATH + 80], captive_exe[MAX_PATH + 128];
-    swprintf(captive_air, sizeof(captive_air) / sizeof(wchar_t), L"%s\\runtimes\\air-captive\\win64\\Adobe AIR", job->sdk_dir);
-    swprintf(captive_exe, sizeof(captive_exe) / sizeof(wchar_t), L"%s\\Versions\\1.0\\Resources\\CaptiveAppEntry.exe", captive_air);
+    swprintf(captive_air, sizeof(captive_air) / sizeof(wchar_t), L"%ls\\runtimes\\air-captive\\win64\\Adobe AIR", job->sdk_dir);
+    swprintf(captive_exe, sizeof(captive_exe) / sizeof(wchar_t), L"%ls\\Versions\\1.0\\Resources\\CaptiveAppEntry.exe", captive_air);
 
     wchar_t kit_dlls[MAX_PATH + 64] = {0};
     {
         wchar_t c1[MAX_PATH + 64], c2[MAX_PATH + 64];
-        swprintf(c1, sizeof(c1) / sizeof(wchar_t), L"%s\\kit\\dlls", g_exe_dir);
-        swprintf(c2, sizeof(c2) / sizeof(wchar_t), L"%s\\dlls", g_exe_dir);
+        swprintf(c1, sizeof(c1) / sizeof(wchar_t), L"%ls\\kit\\dlls", g_exe_dir);
+        swprintf(c2, sizeof(c2) / sizeof(wchar_t), L"%ls\\dlls", g_exe_dir);
         const wchar_t *cands[] = { c1, c2 };
         find_first_existing(cands, 2, kit_dlls, sizeof(kit_dlls) / sizeof(wchar_t));
     }
@@ -940,7 +940,7 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
             mz_zip_reader_end(&zip); CloseHandle(hApk);
             wchar_t id_w[128] = {0};
             MultiByteToWideChar(CP_UTF8, 0, g_anes[i].ane_id, -1, id_w, 127);
-            post_logf(hwnd, L"ERROR: APK missing ANE library.swf for %s.", id_w);
+            post_logf(hwnd, L"ERROR: APK missing ANE library.swf for %ls.", id_w);
             goto done;
         }
     }
@@ -950,8 +950,8 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
     post_status(hwnd, L"Copying Adobe AIR win64 runtime...");
     ensure_dir_w(job->out_dir);
     wchar_t out_air[MAX_PATH + 64], out_exe[MAX_PATH + 64];
-    swprintf(out_air, sizeof(out_air) / sizeof(wchar_t), L"%s\\Adobe AIR", job->out_dir);
-    swprintf(out_exe, sizeof(out_exe) / sizeof(wchar_t), L"%s\\WorldFlipper.exe", job->out_dir);
+    swprintf(out_air, sizeof(out_air) / sizeof(wchar_t), L"%ls\\Adobe AIR", job->out_dir);
+    swprintf(out_exe, sizeof(out_exe) / sizeof(wchar_t), L"%ls\\WorldFlipper.exe", job->out_dir);
     if (!copy_dir_recursive(captive_air, out_air, &job->cancel_flag) || !CopyFileW(captive_exe, out_exe, FALSE)) {
         mz_zip_reader_end(&zip); CloseHandle(hApk);
         post_log(hwnd, L"ERROR: Failed to copy Adobe AIR runtime.");
@@ -962,10 +962,10 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
     post_progress(hwnd, 260);
     post_status(hwnd, L"Extracting game files from APK...");
     wchar_t out_swf[MAX_PATH + 64], raw_swf[MAX_PATH + 80], out_bzip[MAX_PATH + 64], out_bsha[MAX_PATH + 64];
-    swprintf(out_swf, sizeof(out_swf) / sizeof(wchar_t), L"%s\\worldflipper_android_release.swf", job->out_dir);
-    swprintf(raw_swf, sizeof(raw_swf) / sizeof(wchar_t), L"%s\\_raw_worldflipper.swf", job->out_dir);
-    swprintf(out_bzip, sizeof(out_bzip) / sizeof(wchar_t), L"%s\\bundle.zip", job->out_dir);
-    swprintf(out_bsha, sizeof(out_bsha) / sizeof(wchar_t), L"%s\\bundle.zip.sha1", job->out_dir);
+    swprintf(out_swf, sizeof(out_swf) / sizeof(wchar_t), L"%ls\\worldflipper_android_release.swf", job->out_dir);
+    swprintf(raw_swf, sizeof(raw_swf) / sizeof(wchar_t), L"%ls\\_raw_worldflipper.swf", job->out_dir);
+    swprintf(out_bzip, sizeof(out_bzip) / sizeof(wchar_t), L"%ls\\bundle.zip", job->out_dir);
+    swprintf(out_bsha, sizeof(out_bsha) / sizeof(wchar_t), L"%ls\\bundle.zip.sha1", job->out_dir);
 
     if (!zip_extract_entry_to_file(&zip, "assets/worldflipper_android_release.swf", raw_swf) ||
         !zip_extract_entry_to_file(&zip, "assets/bundle.zip", out_bzip) ||
@@ -976,10 +976,10 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
     }
 
     wchar_t icons_dir[MAX_PATH + 64], src_icon[MAX_PATH + 80], ico_path[MAX_PATH + 80];
-    swprintf(icons_dir, sizeof(icons_dir) / sizeof(wchar_t), L"%s\\icons", job->out_dir);
+    swprintf(icons_dir, sizeof(icons_dir) / sizeof(wchar_t), L"%ls\\icons", job->out_dir);
     ensure_dir_w(icons_dir);
-    swprintf(src_icon, sizeof(src_icon) / sizeof(wchar_t), L"%s\\icon.png", icons_dir);
-    swprintf(ico_path, sizeof(ico_path) / sizeof(wchar_t), L"%s\\worldflipper.ico", icons_dir);
+    swprintf(src_icon, sizeof(src_icon) / sizeof(wchar_t), L"%ls\\icon.png", icons_dir);
+    swprintf(ico_path, sizeof(ico_path) / sizeof(wchar_t), L"%ls\\worldflipper.ico", icons_dir);
     static const char *const icon_cands[] = {
         "res/mipmap-xxxhdpi-v4/icon.png", "res/mipmap-xxhdpi-v4/icon.png",
         "res/mipmap-xhdpi-v4/icon.png", "res/drawable-xxxhdpi-v4/icon.png",
@@ -1008,21 +1008,21 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
         MultiByteToWideChar(CP_UTF8, 0, g_anes[i].ane_id, -1, id_w, 127);
         MultiByteToWideChar(CP_UTF8, 0, g_anes[i].dll_name, -1, dll_w, 127);
         wchar_t ext_root[MAX_PATH + 192];
-        swprintf(ext_root, sizeof(ext_root) / sizeof(wchar_t), L"%s\\META-INF\\AIR\\extensions\\%s", job->out_dir, id_w);
+        swprintf(ext_root, sizeof(ext_root) / sizeof(wchar_t), L"%ls\\META-INF\\AIR\\extensions\\%ls", job->out_dir, id_w);
         char apk_entry[256];
         snprintf(apk_entry, sizeof(apk_entry), "assets/META-INF/AIR/extensions/%s/META-INF/ANE/%s/library.swf",
                  g_anes[i].ane_id, g_anes[i].plat);
 
         wchar_t p_root[MAX_PATH + 256], p_def[MAX_PATH + 256], p_win[MAX_PATH + 256];
-        swprintf(p_root, sizeof(p_root) / sizeof(wchar_t), L"%s\\library.swf", ext_root);
-        swprintf(p_def, sizeof(p_def) / sizeof(wchar_t), L"%s\\META-INF\\ANE\\default\\library.swf", ext_root);
-        swprintf(p_win, sizeof(p_win) / sizeof(wchar_t), L"%s\\META-INF\\ANE\\Windows-x86-64\\library.swf", ext_root);
+        swprintf(p_root, sizeof(p_root) / sizeof(wchar_t), L"%ls\\library.swf", ext_root);
+        swprintf(p_def, sizeof(p_def) / sizeof(wchar_t), L"%ls\\META-INF\\ANE\\default\\library.swf", ext_root);
+        swprintf(p_win, sizeof(p_win) / sizeof(wchar_t), L"%ls\\META-INF\\ANE\\Windows-x86-64\\library.swf", ext_root);
         zip_extract_entry_to_file(&zip, apk_entry, p_root);
         ensure_parent_w(p_def); CopyFileW(p_root, p_def, FALSE);
         ensure_parent_w(p_win); CopyFileW(p_root, p_win, FALSE);
 
         wchar_t cat_path[MAX_PATH + 256], exml_path[MAX_PATH + 256];
-        swprintf(cat_path, sizeof(cat_path) / sizeof(wchar_t), L"%s\\catalog.xml", ext_root);
+        swprintf(cat_path, sizeof(cat_path) / sizeof(wchar_t), L"%ls\\catalog.xml", ext_root);
         write_text_utf8_file(cat_path,
                              "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
                              "<swc xmlns=\"http://www.adobe.com/flash/swccatalog/9\">\n"
@@ -1043,14 +1043,14 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
                  "    <platform name=\"default\"><applicationDeployment /></platform>\n"
                  "  </platforms>\n</extension>\n",
                  g_anes[i].ane_id, g_anes[i].dll_name, g_anes[i].init_sym, g_anes[i].final_sym);
-        swprintf(exml_path, sizeof(exml_path) / sizeof(wchar_t), L"%s\\META-INF\\ANE\\extension.xml", ext_root);
+        swprintf(exml_path, sizeof(exml_path) / sizeof(wchar_t), L"%ls\\META-INF\\ANE\\extension.xml", ext_root);
         write_text_utf8_file(exml_path, ext_xml);
 
         if (kit_dlls[0]) {
             wchar_t sd[MAX_PATH + 192], dd[MAX_PATH + 256];
-            swprintf(sd, sizeof(sd) / sizeof(wchar_t), L"%s\\%s", kit_dlls, dll_w);
-            swprintf(dd, sizeof(dd) / sizeof(wchar_t), L"%s\\META-INF\\ANE\\Windows-x86-64\\%s", ext_root, dll_w);
-            if (!CopyFileW(sd, dd, FALSE)) { post_logf(hwnd, L"[ane] WARNING: missing %s", sd); missing_dlls++; }
+            swprintf(sd, sizeof(sd) / sizeof(wchar_t), L"%ls\\%ls", kit_dlls, dll_w);
+            swprintf(dd, sizeof(dd) / sizeof(wchar_t), L"%ls\\META-INF\\ANE\\Windows-x86-64\\%ls", ext_root, dll_w);
+            if (!CopyFileW(sd, dd, FALSE)) { post_logf(hwnd, L"[ane] WARNING: missing %ls", sd); missing_dlls++; }
         } else { missing_dlls++; }
     }
     mz_zip_reader_end(&zip); CloseHandle(hApk);
@@ -1061,22 +1061,22 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
     post_status(hwnd, L"Copying application.xml & launcher...");
     {
         wchar_t a1[MAX_PATH + 64], a2[MAX_PATH + 64], a3[MAX_PATH + 64], fa[MAX_PATH + 64] = {0};
-        swprintf(a1, sizeof(a1) / sizeof(wchar_t), L"%s\\kit\\application.xml", g_exe_dir);
-        swprintf(a2, sizeof(a2) / sizeof(wchar_t), L"%s\\app\\application.xml", g_exe_dir);
-        swprintf(a3, sizeof(a3) / sizeof(wchar_t), L"%s\\..\\app\\application.xml", g_exe_dir);
+        swprintf(a1, sizeof(a1) / sizeof(wchar_t), L"%ls\\kit\\application.xml", g_exe_dir);
+        swprintf(a2, sizeof(a2) / sizeof(wchar_t), L"%ls\\app\\application.xml", g_exe_dir);
+        swprintf(a3, sizeof(a3) / sizeof(wchar_t), L"%ls\\..\\app\\application.xml", g_exe_dir);
         const wchar_t *ac[] = { a1, a2, a3 };
         if (find_first_existing(ac, 3, fa, sizeof(fa) / sizeof(wchar_t))) {
             wchar_t da[MAX_PATH + 80];
-            swprintf(da, sizeof(da) / sizeof(wchar_t), L"%s\\META-INF\\AIR\\application.xml", job->out_dir);
+            swprintf(da, sizeof(da) / sizeof(wchar_t), L"%ls\\META-INF\\AIR\\application.xml", job->out_dir);
             ensure_parent_w(da); CopyFileW(fa, da, FALSE);
         }
         wchar_t l1[MAX_PATH + 64], l2[MAX_PATH + 64], fl[MAX_PATH + 64] = {0};
-        swprintf(l1, sizeof(l1) / sizeof(wchar_t), L"%s\\kit\\WorldFlipperLauncher.exe", g_exe_dir);
-        swprintf(l2, sizeof(l2) / sizeof(wchar_t), L"%s\\WorldFlipperLauncher.exe", g_exe_dir);
+        swprintf(l1, sizeof(l1) / sizeof(wchar_t), L"%ls\\kit\\WorldFlipperLauncher.exe", g_exe_dir);
+        swprintf(l2, sizeof(l2) / sizeof(wchar_t), L"%ls\\WorldFlipperLauncher.exe", g_exe_dir);
         const wchar_t *lc[] = { l1, l2 };
         if (find_first_existing(lc, 2, fl, sizeof(fl) / sizeof(wchar_t))) {
             wchar_t dl[MAX_PATH + 80];
-            swprintf(dl, sizeof(dl) / sizeof(wchar_t), L"%s\\WorldFlipperLauncher.exe", job->out_dir);
+            swprintf(dl, sizeof(dl) / sizeof(wchar_t), L"%ls\\WorldFlipperLauncher.exe", job->out_dir);
             if (_wcsicmp(fl, dl) != 0) CopyFileW(fl, dl, FALSE);
             /* Keep WorldFlipperLauncher.exe untouched: EndUpdateResourceW corrupts MinGW COFF metadata if unstripped. */
             post_log(hwnd, L"[launcher] Installed WorldFlipperLauncher.exe.");
@@ -1087,9 +1087,9 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
     post_status(hwnd, L"Patching SWF...");
     {
         wchar_t p1[MAX_PATH + 64], p2[MAX_PATH + 64], p3[MAX_PATH + 64], fp[MAX_PATH + 64] = {0};
-        swprintf(p1, sizeof(p1) / sizeof(wchar_t), L"%s\\kit\\patch_swf_medium.py", g_exe_dir);
-        swprintf(p2, sizeof(p2) / sizeof(wchar_t), L"%s\\scripts\\patch_swf_medium.py", g_exe_dir);
-        swprintf(p3, sizeof(p3) / sizeof(wchar_t), L"%s\\..\\scripts\\patch_swf_medium.py", g_exe_dir);
+        swprintf(p1, sizeof(p1) / sizeof(wchar_t), L"%ls\\kit\\patch_swf_medium.py", g_exe_dir);
+        swprintf(p2, sizeof(p2) / sizeof(wchar_t), L"%ls\\scripts\\patch_swf_medium.py", g_exe_dir);
+        swprintf(p3, sizeof(p3) / sizeof(wchar_t), L"%ls\\..\\scripts\\patch_swf_medium.py", g_exe_dir);
         const wchar_t *pc[] = { p1, p2, p3 };
         int patched = 0;
         if (find_first_existing(pc, 3, fp, sizeof(fp) / sizeof(wchar_t))) {
@@ -1118,9 +1118,9 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
                  "right_x=0.75\r\nflip_y=0.55\r\nskill1_x=0.20\r\nskill2_x=0.50\r\nskill3_x=0.80\r\nskill_y=0.90\r\n"
                  "skill_swipe_dy=0.18\r\n", srv_u8, cdn_u8);
         wchar_t ini_path[MAX_PATH + 64];
-        swprintf(ini_path, sizeof(ini_path) / sizeof(wchar_t), L"%s\\starpoint.ini", job->out_dir);
+        swprintf(ini_path, sizeof(ini_path) / sizeof(wchar_t), L"%ls\\starpoint.ini", job->out_dir);
         if (!write_text_utf8_file(ini_path, ini)) { post_log(hwnd, L"ERROR: Failed to write starpoint.ini."); goto done; }
-        post_logf(hwnd, L"[cfg] Wrote starpoint.ini (%s).", job->server_url);
+        post_logf(hwnd, L"[cfg] Wrote starpoint.ini (%ls).", job->server_url);
     }
 
     if (job->download_cdn) {
@@ -1129,14 +1129,14 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
         wchar_t cdn_err[512] = {0};
         if (!gdrive_download_cdn(job->drive_url, job->cdn_dir, &job->cancel_flag,
                                  log_bridge, progress_bridge, hwnd, cdn_err, 512)) {
-            post_logf(hwnd, L"ERROR: CDN download failed: %s", cdn_err[0] ? cdn_err : L"Unknown error");
+            post_logf(hwnd, L"ERROR: CDN download failed: %ls", cdn_err[0] ? cdn_err : L"Unknown error");
             goto done;
         }
     }
 
     post_progress(hwnd, 1000);
     post_status(hwnd, L"Done! World Flipper is installed and ready.");
-    post_logf(hwnd, L"=== Complete! Output: %s ===", job->out_dir);
+    post_logf(hwnd, L"=== Complete! Output: %ls ===", job->out_dir);
     success = 1;
 
 done:
@@ -1220,13 +1220,13 @@ static void sync_local_defaults(void) {
     wchar_t out[MAX_PATH] = {0}, sp[MAX_PATH + 32];
     GetWindowTextW(g_hOut, out, MAX_PATH - 1);
     if (!g_sp_dir_touched && out[0]) {
-        swprintf(sp, sizeof(sp) / sizeof(wchar_t), L"%s\\starpoint", out);
+        swprintf(sp, sizeof(sp) / sizeof(wchar_t), L"%ls\\starpoint", out);
         SetWindowTextW(g_hSpDir, sp);
     }
     GetWindowTextW(g_hSpDir, sp, MAX_PATH - 1);
     if (!g_cdn_dir_touched && sp[0]) {
         wchar_t cdn[MAX_PATH + 16];
-        swprintf(cdn, sizeof(cdn) / sizeof(wchar_t), L"%s\\.cdn", sp);
+        swprintf(cdn, sizeof(cdn) / sizeof(wchar_t), L"%ls\\.cdn", sp);
         SetWindowTextW(g_hCdnDir, cdn);
     }
     refresh_sp_status();
@@ -1249,7 +1249,7 @@ static void sync_custom_cdn_url(void) {
         SetWindowTextW(g_hCustomCdnUrl, L"");
         return;
     }
-    swprintf(cdn, sizeof(cdn) / sizeof(wchar_t), L"%s/patch/Live/2.0.0", srv);
+    swprintf(cdn, sizeof(cdn) / sizeof(wchar_t), L"%ls/patch/Live/2.0.0", srv);
     SetWindowTextW(g_hCustomCdnUrl, cdn);
 }
 
@@ -1277,7 +1277,7 @@ static void update_install_summary(void) {
     }
     wchar_t sum[1024];
     swprintf(sum, sizeof(sum) / sizeof(wchar_t),
-             L"APK: %s    |    Mode: %s (%s)\r\nOutput: %s    |    CDN Download: %s",
+             L"APK: %ls    |    Mode: %ls (%ls)\r\nOutput: %ls    |    CDN Download: %ls",
              apk_name, mode_label, srv, out, cdn_label);
     SetWindowTextW(g_hSummary, sum);
 }
@@ -1582,7 +1582,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             set_busy(0);
             if (ok) {
                 wchar_t ln[MAX_PATH + 64];
-                swprintf(ln, sizeof(ln) / sizeof(wchar_t), L"%s\\WorldFlipperLauncher.exe", g_last_out_dir);
+                swprintf(ln, sizeof(ln) / sizeof(wchar_t), L"%ls\\WorldFlipperLauncher.exe", g_last_out_dir);
                 EnableWindow(g_hLaunch, file_exists_w(ln));
             }
             return 0;
@@ -1642,7 +1642,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ShellExecuteW(hwnd, L"open", g_last_out_dir, NULL, NULL, SW_SHOWNORMAL);
             } else if (id == ID_LAUNCH && g_last_out_dir[0]) {
                 wchar_t ln[MAX_PATH + 64];
-                swprintf(ln, sizeof(ln) / sizeof(wchar_t), L"%s\\WorldFlipperLauncher.exe", g_last_out_dir);
+                swprintf(ln, sizeof(ln) / sizeof(wchar_t), L"%ls\\WorldFlipperLauncher.exe", g_last_out_dir);
                 ShellExecuteW(hwnd, L"open", ln, NULL, g_last_out_dir, SW_SHOWNORMAL);
             } else if (id == ID_CANCEL) {
                 if (g_busy) {
@@ -1843,11 +1843,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
 
     /* Defaults */
     wchar_t def_out[MAX_PATH + 32];
-    swprintf(def_out, sizeof(def_out) / sizeof(wchar_t), L"%s\\WorldFlipper", g_exe_dir);
+    swprintf(def_out, sizeof(def_out) / sizeof(wchar_t), L"%ls\\WorldFlipper", g_exe_dir);
     SetWindowTextW(g_hOut, def_out);
 
     wchar_t def_sdk[MAX_PATH + 64];
-    swprintf(def_sdk, sizeof(def_sdk) / sizeof(wchar_t), L"%s\\air-51.0.1.3", g_exe_dir);
+    swprintf(def_sdk, sizeof(def_sdk) / sizeof(wchar_t), L"%ls\\air-51.0.1.3", g_exe_dir);
     if (air_sdk_is_valid(def_sdk)) SetWindowTextW(g_hSdk, def_sdk);
 
     SendMessageW(g_hSrvMulti, BM_SETCHECK, BST_CHECKED, 0);

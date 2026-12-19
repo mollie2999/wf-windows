@@ -185,7 +185,7 @@ static void update_application_xml(int w, int h, int borderless, int fullscreen)
 
 static int setup_portable_cdn(void) {
     wchar_t target[MAX_PATH + 32];
-    swprintf(target, sizeof(target) / sizeof(wchar_t), L"%s\\asset_download", g_exe_dir_w);
+    swprintf(target, sizeof(target) / sizeof(wchar_t), L"%ls\\asset_download", g_exe_dir_w);
     if (!CreateDirectoryW(target, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
         MessageBoxW(NULL, L"Failed to create asset_download folder next to WorldFlipper.exe.", L"Portable Game Data", MB_ICONERROR);
         return 0;
@@ -200,9 +200,9 @@ static int setup_portable_cdn(void) {
     wchar_t app_dir[MAX_PATH + 64];
     wchar_t local_store[MAX_PATH + 80];
     wchar_t link_path[MAX_PATH + 112];
-    swprintf(app_dir, sizeof(app_dir) / sizeof(wchar_t), L"%s\\com.kakaogames.wdfp", appdata);
-    swprintf(local_store, sizeof(local_store) / sizeof(wchar_t), L"%s\\Local Store", app_dir);
-    swprintf(link_path, sizeof(link_path) / sizeof(wchar_t), L"%s\\asset_download", local_store);
+    swprintf(app_dir, sizeof(app_dir) / sizeof(wchar_t), L"%ls\\com.kakaogames.wdfp", appdata);
+    swprintf(local_store, sizeof(local_store) / sizeof(wchar_t), L"%ls\\Local Store", app_dir);
+    swprintf(link_path, sizeof(link_path) / sizeof(wchar_t), L"%ls\\asset_download", local_store);
 
     CreateDirectoryW(app_dir, NULL);
     CreateDirectoryW(local_store, NULL);
@@ -229,7 +229,7 @@ static int setup_portable_cdn(void) {
     }
 
     wchar_t cmd[MAX_PATH * 3 + 128];
-    swprintf(cmd, sizeof(cmd) / sizeof(wchar_t), L"cmd.exe /c \"mklink /J \"%s\" \"%s\"\"", link_path, target);
+    swprintf(cmd, sizeof(cmd) / sizeof(wchar_t), L"cmd.exe /c \"mklink /J \"%ls\" \"%ls\"\"", link_path, target);
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -288,7 +288,7 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hu
     }
 
     wchar_t game_exe[MAX_PATH + 32];
-    swprintf(game_exe, sizeof(game_exe) / sizeof(wchar_t), L"%s\\WorldFlipper.exe", g_exe_dir_w);
+    swprintf(game_exe, sizeof(game_exe) / sizeof(wchar_t), L"%ls\\WorldFlipper.exe", g_exe_dir_w);
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
