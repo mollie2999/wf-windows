@@ -116,6 +116,44 @@ static int extract_cookie_header(HINTERNET hReq, wchar_t *cookie_out, int cap) {
             cookie_out[cap - 1] = L'\0';
         }
     }
+    if (cookie_out[0]) return 1;
+
+    /* Fallback: scan raw response headers for Set-Cookie: JSESSIONID=... */
+    DWORD rsz = 0;
+    WinHttpQueryHeaders(hReq, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
+                        NULL, &rsz, WINHTTP_NO_HEADER_INDEX);
+    if (rsz > 0 && rsz < 65536) {
+        wchar_t *raw = (wchar_t *)calloc(1, rsz + sizeof(wchar_t));
+        if (raw) {
+            if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
+                                    raw, &rsz, WINHTTP_NO_HEADER_INDEX)) {
+                wchar_t *line = raw;
+                while (line && *line) {
+                    wchar_t *nl = wcsstr(line, L"\r\n");
+                    if (nl) *nl = L'\0';
+                    if (_wcsnicmp(line, L"Set-Cookie:", 11) == 0) {
+                        wchar_t *val = line + 11;
+                        while (*val == L' ' || *val == L'\t') val++;
+                        wchar_t *semi = wcschr(val, L';');
+                        if (semi) *semi = L'\0';
+                        if (val[0]) {
+                            if (cookie_out[0]) {
+                                if ((int)(wcslen(cookie_out) + 2 + wcslen(val)) < cap) {
+                                    wcscat(cookie_out, L"; ");
+                                    wcscat(cookie_out, val);
+                                }
+                            } else {
+                                wcsncpy(cookie_out, val, cap - 1);
+                                cookie_out[cap - 1] = L'\0';
+                            }
+                        }
+                    }
+                    line = nl ? (nl + 2) : NULL;
+                }
+            }
+            free(raw);
+        }
+    }
     return cookie_out[0] != L'\0';
 }
 
@@ -277,117 +315,147 @@ int air_sdk_download_and_extract(
         return 0;
     }
 
-    /* Step 1: Request download session ID + JSESSIONID cookie from official API. */
+    /* Step 1: Request download session ID + JSESSIONID cookie using manual cookies first
+     * (WINHTTP_DISABLE_COOKIES avoids Windows WinHTTP stripping/overwriting Cookie headers). */
     if (log_cb) log_cb(cb_ctx, L"[air-sdk] Requesting download session from airsdk.wxlift.com...");
     if (progress_cb) progress_cb(cb_ctx, 10, L"Contacting airsdk.wxlift.com...");
 
-    HINTERNET hReq1 = WinHttpOpenRequest(hConn, L"GET", L"/api/config-settings/download",
-                                         NULL, L"https://airsdk.wxlift.com/download",
-                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
-    if (!hReq1 ||
-        !WinHttpSendRequest(hReq1, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(hReq1, NULL)) {
-        swprintf(err_out, err_cap, L"Failed to reach airsdk.wxlift.com (err %lu).", GetLastError());
-        if (hReq1) WinHttpCloseHandle(hReq1);
-        WinHttpCloseHandle(hConn);
-        WinHttpCloseHandle(hSession);
-        return 0;
-    }
-
-    DWORD st1 = 0, ssz = sizeof(st1);
-    WinHttpQueryHeaders(hReq1, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX, &st1, &ssz, WINHTTP_NO_HEADER_INDEX);
-    if (st1 < 200 || st1 >= 300) {
-        swprintf(err_out, err_cap, L"airsdk.wxlift.com returned HTTP %lu for session request.", st1);
-        WinHttpCloseHandle(hReq1);
-        WinHttpCloseHandle(hConn);
-        WinHttpCloseHandle(hSession);
-        return 0;
-    }
-
-    wchar_t cookie_hdr[1024] = {0};
-    extract_cookie_header(hReq1, cookie_hdr, (int)(sizeof(cookie_hdr) / sizeof(wchar_t)));
-
-    char json[16384];
-    size_t jlen = 0;
-    for (;;) {
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(hReq1, &avail) || avail == 0) break;
-        if (jlen + avail >= sizeof(json) - 1) avail = (DWORD)(sizeof(json) - 1 - jlen);
-        if (avail == 0) break;
-        DWORD got = 0;
-        if (!WinHttpReadData(hReq1, json + jlen, avail, &got) || got == 0) break;
-        jlen += got;
-    }
-    json[jlen] = '\0';
-    WinHttpCloseHandle(hReq1);
-
-    char sid[32] = {0};
-    if (!parse_session_id_json(json, sid, sizeof(sid))) {
-        swprintf(err_out, err_cap, L"Could not parse download session ID from airsdk.wxlift.com.");
-        WinHttpCloseHandle(hConn);
-        WinHttpCloseHandle(hSession);
-        return 0;
-    }
-
-    /* Step 2: Download AIRSDK_Windows.zip with session ID + cookie + referer. */
-    wchar_t sid_w[32] = {0};
-    MultiByteToWideChar(CP_UTF8, 0, sid, -1, sid_w, 31);
-    wchar_t dl_path[256];
-    swprintf(dl_path, sizeof(dl_path) / sizeof(wchar_t),
-             L"/api/versions/%s/sdks/AIRSDK_Windows.zip?id=%s", WF_AIR_SDK_VERSION, sid_w);
-
-    HINTERNET hReq2 = WinHttpOpenRequest(hConn, L"GET", dl_path,
-                                         NULL, L"https://airsdk.wxlift.com/download",
-                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
-    if (!hReq2) {
-        swprintf(err_out, err_cap, L"WinHttpOpenRequest failed (err %lu).", GetLastError());
-        WinHttpCloseHandle(hConn);
-        WinHttpCloseHandle(hSession);
-        return 0;
-    }
-
-    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(hReq2, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
-
-    if (cookie_hdr[0]) {
-        wchar_t full_cookie[1088];
-        swprintf(full_cookie, sizeof(full_cookie) / sizeof(wchar_t), L"Cookie: %s\r\n", cookie_hdr);
-        WinHttpAddRequestHeaders(hReq2, full_cookie, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
-    }
-
-    if (log_cb) log_cb(cb_ctx, L"[air-sdk] Downloading Adobe AIR SDK 51.0.1.3 (Windows)...");
-    if (!WinHttpSendRequest(hReq2, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(hReq2, NULL)) {
-        swprintf(err_out, err_cap, L"AIR SDK download failed (err %lu).", GetLastError());
-        WinHttpCloseHandle(hReq2);
-        WinHttpCloseHandle(hConn);
-        WinHttpCloseHandle(hSession);
-        return 0;
-    }
-
-    DWORD st2 = 0; ssz = sizeof(st2);
-    WinHttpQueryHeaders(hReq2, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX, &st2, &ssz, WINHTTP_NO_HEADER_INDEX);
-    if (st2 < 200 || st2 >= 300) {
-        swprintf(err_out, err_cap, L"AIR SDK download rejected (HTTP %lu). Try downloading from airsdk.wxlift.com/download.", st2);
-        WinHttpCloseHandle(hReq2);
-        WinHttpCloseHandle(hConn);
-        WinHttpCloseHandle(hSession);
-        return 0;
-    }
-
+    HINTERNET hReq2 = NULL;
+    DWORD st2 = 0, ssz = 0;
     wchar_t ctype[128] = {0};
-    DWORD csz = sizeof(ctype);
-    if (WinHttpQueryHeaders(hReq2, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_HEADER_NAME_BY_INDEX,
-                            ctype, &csz, WINHTTP_NO_HEADER_INDEX)) {
-        if (wcsstr(ctype, L"text/plain") || wcsstr(ctype, L"text/html")) {
-            swprintf(err_out, err_cap, L"Server refused direct SDK download. Please open airsdk.wxlift.com/download in your browser.");
-            WinHttpCloseHandle(hReq2);
+    int got_cookie = 0;
+
+    for (int mode = 0; mode < 2; mode++) {
+        /* mode 0: WINHTTP_DISABLE_COOKIES + explicit Cookie header
+         * mode 1: WinHTTP automatic cookie jar fallback */
+        DWORD disable_cookies = WINHTTP_DISABLE_COOKIES;
+
+        HINTERNET hReq1 = WinHttpOpenRequest(hConn, L"GET", L"/api/config-settings/download",
+                                             NULL, L"https://airsdk.wxlift.com/download",
+                                             WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        if (hReq1 && mode == 0) {
+            WinHttpSetOption(hReq1, WINHTTP_OPTION_DISABLE_FEATURE, &disable_cookies, sizeof(disable_cookies));
+        }
+        if (!hReq1 ||
+            !WinHttpSendRequest(hReq1, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+            !WinHttpReceiveResponse(hReq1, NULL)) {
+            if (hReq1) WinHttpCloseHandle(hReq1);
+            if (mode == 0) continue;
+            swprintf(err_out, err_cap, L"Failed to reach airsdk.wxlift.com (err %lu).", GetLastError());
             WinHttpCloseHandle(hConn);
             WinHttpCloseHandle(hSession);
             return 0;
         }
+
+        DWORD st1 = 0; ssz = sizeof(st1);
+        WinHttpQueryHeaders(hReq1, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &st1, &ssz, WINHTTP_NO_HEADER_INDEX);
+        if (st1 < 200 || st1 >= 300) {
+            WinHttpCloseHandle(hReq1);
+            if (mode == 0) continue;
+            swprintf(err_out, err_cap, L"airsdk.wxlift.com returned HTTP %lu for session request.", st1);
+            WinHttpCloseHandle(hConn);
+            WinHttpCloseHandle(hSession);
+            return 0;
+        }
+
+        wchar_t cookie_hdr[1024] = {0};
+        got_cookie = extract_cookie_header(hReq1, cookie_hdr, (int)(sizeof(cookie_hdr) / sizeof(wchar_t)));
+
+        char json[16384];
+        size_t jlen = 0;
+        for (;;) {
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(hReq1, &avail) || avail == 0) break;
+            if (jlen + avail >= sizeof(json) - 1) avail = (DWORD)(sizeof(json) - 1 - jlen);
+            if (avail == 0) break;
+            DWORD got = 0;
+            if (!WinHttpReadData(hReq1, json + jlen, avail, &got) || got == 0) break;
+            jlen += got;
+        }
+        json[jlen] = '\0';
+        WinHttpCloseHandle(hReq1);
+
+        char sid[32] = {0};
+        if (!parse_session_id_json(json, sid, sizeof(sid))) {
+            if (mode == 0) continue;
+            swprintf(err_out, err_cap, L"Could not parse download session ID from airsdk.wxlift.com.");
+            WinHttpCloseHandle(hConn);
+            WinHttpCloseHandle(hSession);
+            return 0;
+        }
+
+        /* Step 2: Download AIRSDK_Windows.zip with matching session ID + cookie + referer. */
+        wchar_t sid_w[32] = {0};
+        MultiByteToWideChar(CP_UTF8, 0, sid, -1, sid_w, 31);
+        wchar_t dl_path[256];
+        swprintf(dl_path, sizeof(dl_path) / sizeof(wchar_t),
+                 L"/api/versions/%ls/sdks/AIRSDK_Windows.zip?id=%ls", WF_AIR_SDK_VERSION, sid_w);
+
+        hReq2 = WinHttpOpenRequest(hConn, L"GET", dl_path,
+                                   NULL, L"https://airsdk.wxlift.com/download",
+                                   WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        if (!hReq2) {
+            if (mode == 0) continue;
+            swprintf(err_out, err_cap, L"WinHttpOpenRequest failed (err %lu).", GetLastError());
+            WinHttpCloseHandle(hConn);
+            WinHttpCloseHandle(hSession);
+            return 0;
+        }
+
+        DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        WinHttpSetOption(hReq2, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+        if (mode == 0) {
+            WinHttpSetOption(hReq2, WINHTTP_OPTION_DISABLE_FEATURE, &disable_cookies, sizeof(disable_cookies));
+            if (cookie_hdr[0]) {
+                wchar_t full_cookie[1088];
+                swprintf(full_cookie, sizeof(full_cookie) / sizeof(wchar_t), L"Cookie: %ls\r\n", cookie_hdr);
+                WinHttpAddRequestHeaders(hReq2, full_cookie, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+            }
+        }
+
+        if (log_cb) {
+            wchar_t dbg[256];
+            swprintf(dbg, sizeof(dbg) / sizeof(wchar_t),
+                     L"[air-sdk] Downloading Adobe AIR SDK 51.0.1.3 (mode=%d, sid=%ls, cookie=%ls)...",
+                     mode, sid_w, got_cookie ? L"yes" : L"no");
+            log_cb(cb_ctx, dbg);
+        }
+        if (!WinHttpSendRequest(hReq2, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+            !WinHttpReceiveResponse(hReq2, NULL)) {
+            WinHttpCloseHandle(hReq2); hReq2 = NULL;
+            if (mode == 0) continue;
+            swprintf(err_out, err_cap, L"AIR SDK download failed (err %lu).", GetLastError());
+            WinHttpCloseHandle(hConn);
+            WinHttpCloseHandle(hSession);
+            return 0;
+        }
+
+        st2 = 0; ssz = sizeof(st2);
+        WinHttpQueryHeaders(hReq2, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &st2, &ssz, WINHTTP_NO_HEADER_INDEX);
+        ctype[0] = L'\0';
+        DWORD csz = sizeof(ctype);
+        WinHttpQueryHeaders(hReq2, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_HEADER_NAME_BY_INDEX,
+                            ctype, &csz, WINHTTP_NO_HEADER_INDEX);
+
+        if (st2 >= 200 && st2 < 300 && !wcsstr(ctype, L"text/plain") && !wcsstr(ctype, L"text/html")) {
+            break; /* Got the actual binary ZIP stream! */
+        }
+
+        WinHttpCloseHandle(hReq2); hReq2 = NULL;
+        if (mode == 0 && log_cb) {
+            log_cb(cb_ctx, L"[air-sdk] Manual cookie mode refused; retrying with automatic WinHTTP cookies...");
+        }
+    }
+
+    if (!hReq2) {
+        swprintf(err_out, err_cap,
+                 L"Server refused direct SDK download (HTTP %lu, type=%ls, cookie=%ls). Open airsdk.wxlift.com/download in your browser.",
+                 st2, ctype[0] ? ctype : L"none", got_cookie ? L"yes" : L"no");
+        WinHttpCloseHandle(hConn);
+        WinHttpCloseHandle(hSession);
+        return 0;
     }
 
     uint64_t total_sz = 0;
