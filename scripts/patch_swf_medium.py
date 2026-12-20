@@ -518,7 +518,7 @@ def find_pattern(code: bytes, pat: bytes, label: str) -> int:
     return idx
 
 
-def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
+def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: bool = False) -> bytes:
     # Locate DoABC tag 323 ("boot_ffc6")
     nbits = raw[8] >> 3
     rect_bytes = (5 + nbits * 4 + 7) // 8
@@ -2132,6 +2132,80 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
     parse_instructions(rec_rt["code"])
     rec_rt["ms"] = max(rec_rt["ms"], 10)
 
+    if any_beads:
+        # Reflipped any-beads-* patches for Megaflipped: spend free beads (free first)
+        # on paid-only draws, bundles, and special exchange / Start Dash ticket dialogs.
+        # 1) any-beads-portal: getPaymentType (#18956): return 2 (paid only) -> return 1 (free first)
+        rec_pt = ctx.body_by_mid[18956]
+        pat_pt = bytes.fromhex("24 02 48")
+        pos_pt = find_pattern(rec_pt["code"], pat_pt, "#18956 getPaymentType return 2")
+        c_pt = bytearray(rec_pt["code"])
+        c_pt[pos_pt + 1] = 0x01
+        rec_pt["code"] = bytes(c_pt)
+        parse_instructions(rec_pt["code"])
+
+        # 2) any-beads-portal-dialog (#33059): VirtualMoney(free, 0, paid, paidCost, true)
+        #    -> VirtualMoney(free, getCostOfFreeVirtualMoney(player, kind), paid, paidCost, false)
+        rec_pd = ctx.body_by_mid[33059]
+        pat_pd = bytes.fromhex("d2 46 c5 8b 01 00 73 24 00 d2 46 c4 8b 01 00 73 62 08 26 46 c7 e5 01 05")
+        pos_pd = find_pattern(rec_pd["code"], pat_pd, "#33059 VirtualMoney(..., true)")
+        c_pd = bytearray(rec_pd["code"])
+        c_pd[pos_pd + 18] = 0x27  # pushtrue -> pushfalse
+        repl_fc = bytes.fromhex("d1 d2 d3 46 c3 8b 01 02 73")
+        rec_pd["code"] = splice_and_relocate(bytes(c_pd), pos_pd + 7, 2, repl_fc)
+        parse_instructions(rec_pd["code"])
+        rec_pd["ms"] = max(rec_pd["ms"] + 3, 11)
+
+        # 3a) any-beads-bundles: getNumberByTradeCostKind (#21032): get_paidVirtualMoney -> get_virtualMoney
+        rec_tck = ctx.body_by_mid[21032]
+        pat_tck = bytes.fromhex("5e c4 8b 01 46 c4 8b 01 00")
+        pos_tck = find_pattern(rec_tck["code"], pat_tck, "#21032 getNumberByTradeCostKind paid")
+        c_tck = bytearray(rec_tck["code"])
+        c_tck[pos_tck:pos_tck + len(pat_tck)] = bytes.fromhex("5e 9b 98 01 46 9b 98 01 00")
+        rec_tck["code"] = bytes(c_tck)
+        parse_instructions(rec_tck["code"])
+
+        # 3b) any-beads-bundles: createMenuListData (#77747): BuySpecialPack row owned count
+        rec_ml = ctx.body_by_mid[77747]
+        pat_bsp = bytes.fromhex("66 bc d5 03")
+        pos_bsp = find_pattern(rec_ml["code"], pat_bsp, "#77747 BuySpecialPack")
+        pat_paid_call = bytes.fromhex("46 c4 8b 01 00")
+        pos_paid_call = rec_ml["code"].find(pat_paid_call, pos_bsp)
+        assert pos_paid_call != -1, "#77747 BuySpecialPack get_paidVirtualMoney not found"
+        c_ml = bytearray(rec_ml["code"])
+        c_ml[pos_paid_call:pos_paid_call + len(pat_paid_call)] = bytes.fromhex("46 9b 98 01 00")
+        rec_ml["code"] = bytes(c_ml)
+        parse_instructions(rec_ml["code"])
+
+        # 3c) any-beads-bundles: bundle product <init> (#25446): isPaidOnly = true -> false
+        rec_bp = ctx.body_by_mid[25446]
+        pat_bp = bytes.fromhex("5e b6 86 01 26 68 b6 86 01")
+        pos_bp = find_pattern(rec_bp["code"], pat_bp, "#25446 isPaidOnly = true")
+        c_bp = bytearray(rec_bp["code"])
+        c_bp[pos_bp + 4] = 0x27  # pushtrue -> pushfalse
+        rec_bp["code"] = bytes(c_bp)
+        parse_instructions(rec_bp["code"])
+
+        # 4) any-beads-ticket (#62115): get_paidVirtualMoney -> get_virtualMoney
+        rec_tk = ctx.body_by_mid[62115]
+        pos_tk = find_pattern(rec_tk["code"], pat_paid_call, "#62115 get_paidVirtualMoney")
+        c_tk = bytearray(rec_tk["code"])
+        c_tk[pos_tk:pos_tk + len(pat_paid_call)] = bytes.fromhex("46 9b 98 01 00")
+        rec_tk["code"] = bytes(c_tk)
+        parse_instructions(rec_tk["code"])
+
+        # 5) any-beads-ticket-dialog (#62108): title "paid" -> "possession", isPaidOnly = true -> false
+        rec_td = ctx.body_by_mid[62108]
+        pat_td_str = bytes.fromhex("2c ce f4 03")
+        pos_td_str = find_pattern(rec_td["code"], pat_td_str, "#62108 pushstring paid")
+        pat_td_flag = bytes.fromhex("26 62 05 66 d3 8d 03 46 c6 86 01 03")
+        pos_td_flag = find_pattern(rec_td["code"], pat_td_flag, "#62108 isPaidOnly balance call")
+        c_td = bytearray(rec_td["code"])
+        c_td[pos_td_str:pos_td_str + 4] = bytes.fromhex("2c e8 aa 02")  # "possession"
+        c_td[pos_td_flag] = 0x27  # pushtrue -> pushfalse
+        rec_td["code"] = bytes(c_td)
+        parse_instructions(rec_td["code"])
+
     new_abc = ctx.rebuild()
     new_tag_body = abc_prefix + new_abc
     new_tag_hdr = struct.pack("<HI", (82 << 6) | 0x3F, len(new_tag_body))
@@ -2141,16 +2215,26 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
 
 
 def main() -> None:
-    args = sys.argv[1:]
+    raw_args = sys.argv[1:]
     target_fps = 240
-    if len(args) == 4 and args[2] == "--fps":
-        target_fps = int(args[3])
-        args = args[:2]
-    elif len(args) != 2:
-        sys.exit("usage: patch_swf_medium.py <src.swf> <dst.swf> [--fps <30..255>]")
+    any_beads = False
+    pos_args = []
+    i = 0
+    while i < len(raw_args):
+        if raw_args[i] == "--fps" and i + 1 < len(raw_args):
+            target_fps = int(raw_args[i + 1])
+            i += 2
+        elif raw_args[i] == "--any-beads":
+            any_beads = True
+            i += 1
+        else:
+            pos_args.append(raw_args[i])
+            i += 1
+    if len(pos_args) != 2:
+        sys.exit("usage: patch_swf_medium.py <src.swf> <dst.swf> [--fps <30..255>] [--any-beads]")
     if not (30 <= target_fps <= 255):
         sys.exit("ERROR: --fps must be between 30 and 255 (SWF 8.8 fixed-point limit)")
-    src, dst = args[0], args[1]
+    src, dst = pos_args[0], pos_args[1]
     data = open(src, "rb").read()
     assert data[:3] == b"CWS", "Expected CWS-compressed SWF"
     raw = bytearray(data[:8] + zlib.decompress(data[8:]))
@@ -2191,12 +2275,13 @@ def main() -> None:
     raw[idx_su + 2] = 0x26  # pushfalse -> pushtrue
 
     # Widescreen UI & background patches inside DoABC boot_ffc6
-    patched_raw = patch_widescreen_abc(raw, float(target_fps))
+    patched_raw = patch_widescreen_abc(raw, float(target_fps), any_beads=any_beads)
 
     out = patched_raw[:8] + zlib.compress(patched_raw[8:], level=6)
     assert struct.unpack_from("<I", out, 4)[0] == len(patched_raw)
     open(dst, "wb").write(out)
-    print(f"Patched Medium + widescreen + BlurFilter + {target_fps} FPS unlock: {dst} ({len(out)} bytes, raw {len(patched_raw)} bytes)")
+    extra = " + any-beads" if any_beads else ""
+    print(f"Patched Medium + widescreen + BlurFilter + {target_fps} FPS unlock{extra}: {dst} ({len(out)} bytes, raw {len(patched_raw)} bytes)")
 
 
 if __name__ == "__main__":

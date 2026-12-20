@@ -126,6 +126,7 @@ typedef struct {
     wchar_t out_dir[MAX_PATH];
     wchar_t server_url[512];
     wchar_t cdn_url[512];
+    int any_beads;
     int download_cdn;
     wchar_t cdn_dir[MAX_PATH];
     wchar_t drive_url[512];
@@ -640,7 +641,7 @@ static int apply_ico_to_exe(const wchar_t *exe_path, const wchar_t *ico_path) {
     return ok && end_ok;
 }
 
-static int patch_swf_builtin_c(const wchar_t *src_swf, const wchar_t *dst_swf, HWND hwnd) {
+static int patch_swf_builtin_c(const wchar_t *src_swf, const wchar_t *dst_swf, int any_beads, HWND hwnd) {
     DWORD src_sz = 0;
     BYTE *src = read_entire_file_w(src_swf, &src_sz);
     if (!src || src_sz < 16) {
@@ -652,7 +653,7 @@ static int patch_swf_builtin_c(const wchar_t *src_swf, const wchar_t *dst_swf, H
     uint8_t *out = NULL;
     size_t out_len = 0;
     char err[256] = {0};
-    int ok = wf_patch_swf_cws(src, (size_t)src_sz, &out, &out_len, err, sizeof(err));
+    int ok = wf_patch_swf_cws(src, (size_t)src_sz, any_beads, &out, &out_len, err, sizeof(err));
     free(src);
     if (!ok) {
         wchar_t werr[256] = {0};
@@ -671,7 +672,9 @@ static int patch_swf_builtin_c(const wchar_t *src_swf, const wchar_t *dst_swf, H
     }
     free(out);
     if (wok) {
-        post_log(hwnd, L"[swf] Patched fully via built-in C patcher (Medium scale + widescreen + 11 UI fixes).");
+        post_log(hwnd, any_beads
+            ? L"[swf] Patched fully via built-in C patcher (Medium scale + widescreen + 11 UI fixes + any-beads)."
+            : L"[swf] Patched fully via built-in C patcher (Medium scale + widescreen + 11 UI fixes).");
     } else {
         post_log(hwnd, L"[swf] Built-in patcher: failed to write patched SWF.");
     }
@@ -1008,7 +1011,7 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
     post_progress(hwnd, 530);
     post_status(hwnd, L"Patching SWF...");
     {
-        int patched = patch_swf_builtin_c(raw_swf, out_swf, hwnd);
+        int patched = patch_swf_builtin_c(raw_swf, out_swf, job->any_beads, hwnd);
         if (patched) {
             DeleteFileW(raw_swf);
         } else {
@@ -1350,6 +1353,7 @@ static void start_install(HWND hwnd) {
     } else {
         wcscpy(job->server_url, DEFAULT_MEGA_SERVER);
         wcscpy(job->cdn_url, DEFAULT_MEGA_CDN);
+        job->any_beads = 1;
         job->download_cdn = 0;
     }
 

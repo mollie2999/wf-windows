@@ -47,9 +47,14 @@ else
     echo "WARNING: icon_*.png not found in $ICON_DIR; icons folder will be empty." >&2
 fi
 
+PATCH_ARGS=()
+if [[ "${ANY_BEADS:-0}" == "1" || "${SERVER_URL:-}" == *wafuri* || "${SERVER_MODE:-}" == "megaflipped" ]]; then
+    PATCH_ARGS+=(--any-beads)
+fi
 python3 "$WF_ROOT/scripts/patch_swf_medium.py" \
     "$SRC_SWF" \
-    "$OUT_DIR/worldflipper_android_release.swf"
+    "$OUT_DIR/worldflipper_android_release.swf" \
+    "${PATCH_ARGS[@]}"
 
 unzip -o -j "$APK" 'assets/bundle.zip' 'assets/bundle.zip.sha1' -d "$OUT_DIR/"
 

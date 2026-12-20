@@ -1433,6 +1433,7 @@ static int apply_splice(abc_body_t *b, size_t at, size_t del_len, asm_t *a,
 }
 
 static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
+                                int any_beads,
                                 uint8_t **out_raw, size_t *out_len,
                                 char *err, size_t err_cap) {
     if (raw_len < 16) { set_err(err, err_cap, "SWF too short"); return 0; }
@@ -2929,6 +2930,119 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         if (b->ms < 12) b->ms = 12;
     }
 
+    if (any_beads) {
+        /* Reflipped any-beads-* patches for Megaflipped: spend free beads (free first)
+         * on paid-only draws, bundles, and special exchange / Start Dash ticket dialogs. */
+        static const uint8_t pat_paid_call[5] = { 0x46, 0xc4, 0x8b, 0x01, 0x00 };
+        static const uint8_t repl_total_call[5] = { 0x46, 0x9b, 0x98, 0x01, 0x00 };
+
+        /* 1) any-beads-portal: getPaymentType (#18956): return 2 -> return 1 */
+        {
+            static const uint8_t pat_pt[3] = { 0x24, 0x02, 0x48 };
+            abc_body_t *b = abc_find_body(&ctx, 18956);
+            size_t pos = 0;
+            if (!b) { set_err(err, err_cap, "method 18956 not found"); goto cleanup; }
+            if (!find_unique_pattern(b->code, b->code_len, pat_pt, sizeof(pat_pt), &pos,
+                                     "#18956 getPaymentType return 2", err, err_cap)) goto cleanup;
+            b->code[pos + 1] = 0x01;
+        }
+
+        /* 2) any-beads-portal-dialog (#33059): VirtualMoney(free, 0, paid, paidCost, true)
+         *    -> VirtualMoney(free, getCostOfFreeVirtualMoney(player, kind), paid, paidCost, false) */
+        {
+            static const uint8_t pat_pd[24] = {
+                0xd2, 0x46, 0xc5, 0x8b, 0x01, 0x00, 0x73, 0x24, 0x00,
+                0xd2, 0x46, 0xc4, 0x8b, 0x01, 0x00, 0x73, 0x62, 0x08,
+                0x26, 0x46, 0xc7, 0xe5, 0x01, 0x05
+            };
+            static const uint8_t repl_fc[9] = {
+                0xd1, 0xd2, 0xd3, 0x46, 0xc3, 0x8b, 0x01, 0x02, 0x73
+            };
+            abc_body_t *b = abc_find_body(&ctx, 33059);
+            size_t pos = 0;
+            if (!b) { set_err(err, err_cap, "method 33059 not found"); goto cleanup; }
+            if (!find_unique_pattern(b->code, b->code_len, pat_pd, sizeof(pat_pd), &pos,
+                                     "#33059 VirtualMoney(..., true)", err, err_cap)) goto cleanup;
+            b->code[pos + 18] = 0x27; /* pushtrue -> pushfalse */
+            uint8_t *nc = NULL;
+            size_t nl = 0;
+            if (!splice_and_relocate(b->code, b->code_len, pos + 7, 2,
+                                     repl_fc, sizeof(repl_fc), &nc, &nl, err, err_cap)) goto cleanup;
+            if (!body_replace_code(b, nc, nl)) { free(nc); set_err(err, err_cap, "OOM patching 33059"); goto cleanup; }
+            if (b->ms + 3 > 11) b->ms += 3; else b->ms = 11;
+        }
+
+        /* 3a) any-beads-bundles: getNumberByTradeCostKind (#21032) */
+        {
+            static const uint8_t pat_tck[9] = { 0x5e, 0xc4, 0x8b, 0x01, 0x46, 0xc4, 0x8b, 0x01, 0x00 };
+            static const uint8_t repl_tck[9] = { 0x5e, 0x9b, 0x98, 0x01, 0x46, 0x9b, 0x98, 0x01, 0x00 };
+            abc_body_t *b = abc_find_body(&ctx, 21032);
+            size_t pos = 0;
+            if (!b) { set_err(err, err_cap, "method 21032 not found"); goto cleanup; }
+            if (!find_unique_pattern(b->code, b->code_len, pat_tck, sizeof(pat_tck), &pos,
+                                     "#21032 getNumberByTradeCostKind paid", err, err_cap)) goto cleanup;
+            memcpy(b->code + pos, repl_tck, sizeof(repl_tck));
+        }
+
+        /* 3b) any-beads-bundles: createMenuListData (#77747): BuySpecialPack row owned count */
+        {
+            static const uint8_t pat_bsp[4] = { 0x66, 0xbc, 0xd5, 0x03 };
+            abc_body_t *b = abc_find_body(&ctx, 77747);
+            size_t pos_bsp = 0;
+            if (!b) { set_err(err, err_cap, "method 77747 not found"); goto cleanup; }
+            if (!find_unique_pattern(b->code, b->code_len, pat_bsp, sizeof(pat_bsp), &pos_bsp,
+                                     "#77747 BuySpecialPack", err, err_cap)) goto cleanup;
+            int found_call = 0;
+            for (size_t i = pos_bsp; i + sizeof(pat_paid_call) <= b->code_len; i++) {
+                if (memcmp(b->code + i, pat_paid_call, sizeof(pat_paid_call)) == 0) {
+                    memcpy(b->code + i, repl_total_call, sizeof(repl_total_call));
+                    found_call = 1;
+                    break;
+                }
+            }
+            if (!found_call) { set_err(err, err_cap, "#77747 BuySpecialPack paid call not found"); goto cleanup; }
+        }
+
+        /* 3c) any-beads-bundles: bundle product <init> (#25446): isPaidOnly = true -> false */
+        {
+            static const uint8_t pat_bp[9] = { 0x5e, 0xb6, 0x86, 0x01, 0x26, 0x68, 0xb6, 0x86, 0x01 };
+            abc_body_t *b = abc_find_body(&ctx, 25446);
+            size_t pos = 0;
+            if (!b) { set_err(err, err_cap, "method 25446 not found"); goto cleanup; }
+            if (!find_unique_pattern(b->code, b->code_len, pat_bp, sizeof(pat_bp), &pos,
+                                     "#25446 isPaidOnly = true", err, err_cap)) goto cleanup;
+            b->code[pos + 4] = 0x27; /* pushtrue -> pushfalse */
+        }
+
+        /* 4) any-beads-ticket (#62115): get_paidVirtualMoney -> get_virtualMoney */
+        {
+            abc_body_t *b = abc_find_body(&ctx, 62115);
+            size_t pos = 0;
+            if (!b) { set_err(err, err_cap, "method 62115 not found"); goto cleanup; }
+            if (!find_unique_pattern(b->code, b->code_len, pat_paid_call, sizeof(pat_paid_call), &pos,
+                                     "#62115 get_paidVirtualMoney", err, err_cap)) goto cleanup;
+            memcpy(b->code + pos, repl_total_call, sizeof(repl_total_call));
+        }
+
+        /* 5) any-beads-ticket-dialog (#62108): "paid" -> "possession", isPaidOnly = true -> false */
+        {
+            static const uint8_t pat_td_str[4] = { 0x2c, 0xce, 0xf4, 0x03 };
+            static const uint8_t repl_td_str[4] = { 0x2c, 0xe8, 0xaa, 0x02 };
+            static const uint8_t pat_td_flag[12] = {
+                0x26, 0x62, 0x05, 0x66, 0xd3, 0x8d, 0x03, 0x46, 0xc6, 0x86, 0x01, 0x03
+            };
+            abc_body_t *b = abc_find_body(&ctx, 62108);
+            size_t pos_str = 0, pos_flag = 0;
+            if (!b) { set_err(err, err_cap, "method 62108 not found"); goto cleanup; }
+            if (!find_unique_pattern(b->code, b->code_len, pat_td_str, sizeof(pat_td_str), &pos_str,
+                                     "#62108 pushstring paid", err, err_cap)) goto cleanup;
+            if (!find_unique_pattern(b->code, b->code_len, pat_td_flag, sizeof(pat_td_flag), &pos_flag,
+                                     "#62108 isPaidOnly balance call", err, err_cap)) goto cleanup;
+            memcpy(b->code + pos_str, repl_td_str, sizeof(repl_td_str));
+            b->code[pos_flag] = 0x27; /* pushtrue -> pushfalse */
+        }
+    }
+
     /* Rebuild DoABC tag 323 and splice back into SWF */
     {
         buf_t new_abc = {0};
@@ -2971,6 +3085,7 @@ cleanup:
 /* ------------------------------------------------------------------------- */
 
 int wf_patch_swf_raw(const uint8_t *src_raw, size_t src_len,
+                     int any_beads,
                      uint8_t **out_raw, size_t *out_len,
                      char *err_buf, size_t err_cap) {
     static const uint8_t sig_scale[] = {
@@ -3059,12 +3174,13 @@ int wf_patch_swf_raw(const uint8_t *src_raw, size_t src_len,
         raw[off + 2] = 0x26; /* pushfalse -> pushtrue */
     }
 
-    int ok = patch_widescreen_abc(raw, src_len, out_raw, out_len, err_buf, err_cap);
+    int ok = patch_widescreen_abc(raw, src_len, any_beads, out_raw, out_len, err_buf, err_cap);
     free(raw);
     return ok;
 }
 
 int wf_patch_swf_cws(const uint8_t *src_cws, size_t src_len,
+                     int any_beads,
                      uint8_t **out_cws, size_t *out_len,
                      char *err_buf, size_t err_cap) {
     if (!src_cws || !out_cws || !out_len || src_len < 16 ||
@@ -3090,7 +3206,7 @@ int wf_patch_swf_cws(const uint8_t *src_cws, size_t src_len,
 
     uint8_t *patched_raw = NULL;
     size_t patched_len = 0;
-    int ok = wf_patch_swf_raw(raw, raw_len, &patched_raw, &patched_len, err_buf, err_cap);
+    int ok = wf_patch_swf_raw(raw, raw_len, any_beads, &patched_raw, &patched_len, err_buf, err_cap);
     free(raw);
     if (!ok) return 0;
 

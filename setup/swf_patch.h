@@ -14,6 +14,7 @@ extern "C" {
  *   - 4 core fixed-offset patches (ImageScale.Medium, widescreen no-swap,
  *     story portrait & dialogue balloon centering)
  *   - 11 AVM2 bytecode widescreen UI/background fixes in DoABC boot_ffc6
+ *   - Optional Reflipped any-beads-* patches when any_beads != 0 (Megaflipped)
  *
  * On success, allocates a new uncompressed SWF buffer into *out_raw / *out_len
  * (caller must free(*out_raw)) and returns 1.
@@ -21,6 +22,7 @@ extern "C" {
  * and returns 0.
  */
 int wf_patch_swf_raw(const uint8_t *src_raw, size_t src_len,
+                     int any_beads,
                      uint8_t **out_raw, size_t *out_len,
                      char *err_buf, size_t err_cap);
 
@@ -30,6 +32,7 @@ int wf_patch_swf_raw(const uint8_t *src_raw, size_t src_len,
  * Compresses at zlib level 6.
  */
 int wf_patch_swf_cws(const uint8_t *src_cws, size_t src_len,
+                     int any_beads,
                      uint8_t **out_cws, size_t *out_len,
                      char *err_buf, size_t err_cap);
 
