@@ -387,6 +387,7 @@ class AbcContext:
             self.strs.append(abc_bytes[r.p:r.p + ln].decode("utf-8", "replace"))
             r.p += ln
         self.strs_end = r.p
+        self.extra_strs = []
 
         # Skip namespaces, ns_sets, multinames, methods, metadata, instances, classes, scripts
         n = r.u30()
@@ -468,8 +469,12 @@ class AbcContext:
         return idx
 
     def str_idx(self, s: str) -> int:
-        assert s in self._str_map, f"String not in ABC pool: {s!r}"
-        return self._str_map[s]
+        if s in self._str_map:
+            return self._str_map[s]
+        idx = len(self.strs) + len(self.extra_strs)
+        self.extra_strs.append(s)
+        self._str_map[s] = idx
+        return idx
 
     def rebuild(self) -> bytes:
         out = bytearray()
@@ -483,7 +488,16 @@ class AbcContext:
         out.extend(enc_u30(len(all_dbls) + 1))
         for v in all_dbls:
             out.extend(struct.pack("<d", v))
-        out.extend(self.orig[self.strs_start:self.bodies_start])
+        if self.extra_strs:
+            all_strs = self.strs[1:] + self.extra_strs
+            out.extend(enc_u30(len(all_strs) + 1))
+            for s in all_strs:
+                sb = s.encode("utf-8")
+                out.extend(enc_u30(len(sb)))
+                out.extend(sb)
+            out.extend(self.orig[self.strs_end:self.bodies_start])
+        else:
+            out.extend(self.orig[self.strs_start:self.bodies_start])
         out.extend(enc_u30(len(self.bodies)))
         for rec in self.bodies:
             out.extend(enc_u30(rec["mid"]))
@@ -1250,16 +1264,286 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
     # 22. Widescreen UI scaling (applied when maxRect.width > 1200)
     UI_SCALE = 1.45
 
-    # 23. HomeRankPointGaugeView.run (#72312): scale rank circle + name 1.45x (top bar stays default height)
+    # 23. HomeRankPointGaugeView.run (#72312): replace the corner-clipped quarter-circle
+    #     with a crisp floating full-circle rank badge + progress ring in widescreen.
+    #     (Portrait <= 1200 stays completely untouched.)
+    MN_SHAPE = 49483
+    MN_GRAPHICS = 5018
+    MN_BEGIN_FILL = 49693
+    MN_DRAW_RECT = 49694
+    MN_DRAW_CIRCLE = 46925
+    MN_END_FILL = 49695
+    MN_LINE_STYLE = 46924
+    MN_MOVE_TO = 24914
+    MN_LINE_TO = 46923
+    MN_BITMAP_DATA = 7811
+    MN_DRAW = 6539
+    MN_TEXTURE_CLS = 7810
+    MN_FROM_BITMAP_DATA = 7812
+    MN_RECTANGLE = 2988
+    MN_TOUCHABLE = 4871
+    MN_MATRIX = 2952
+    MN_TRIG_CLS = 3586
+    MN_COS = 5496
+    MN_SIN = 5498
+    MN_FONT_GETTER_CLS = 2524
+    MN_GET_FONT = 8688
+    MN_FONT = 8689
+    MN_FONT_NAME = 8690
+    MN_TEXT_FORMAT = 133
+    MN_TF_ALIGN = 8687
+    MN_TEXT_FIELD = 113
+    MN_TF_AUTOSIZE = 147
+    MN_LEFT = 148
+    MN_EMBED_FONTS = 8698
+    MN_WORD_WRAP = 8699
+    MN_MULTILINE = 8700
+    MN_DEFAULT_TF = 143
+    MN_AUTOSIZE = 149
+    MN_TEXT = 155
+    MN_FONT_PROP = 142
+    MN_ALIGN = 171
+    MN_PEEK = 27765
+    MN_GET_PLAYER_NAME = 57166
+    MN_GET_RANK = 57165
+    MN_TO_NEXT_RANK = 57163
+    MN_STD = 18
+    MN_STRING = 19
+    MN_STR_CLS = 11
+
+    def emit_rank_text(asm: Asm, emit_text, size_px: int, color_rgb: int, y_pos: float) -> None:
+        # Locals: 14=bmd, 16=fontName, 17=fmt, 18=tf, 13=mtx
+        asm.findpropstrict(MN_TEXT_FORMAT).constructprop(MN_TEXT_FORMAT, 0).coerce(MN_TEXT_FORMAT).setlocal(17)
+        asm.getlocal(17).getlocal(16).setproperty(MN_FONT_PROP)
+        asm.getlocal(17).pushint_val(size_px).setproperty(MN_SIZE)
+        asm.getlocal(17).pushint_val(color_rgb).setproperty(MN_COLOR)
+        asm.getlocal(17).getlex(MN_TF_ALIGN).getproperty(MN_CENTER).setproperty(MN_ALIGN)
+        asm.findpropstrict(MN_TEXT_FIELD).constructprop(MN_TEXT_FIELD, 0).coerce(MN_TEXT_FIELD).setlocal(18)
+        asm.getlocal(18).pushtrue().setproperty(MN_EMBED_FONTS)
+        asm.getlocal(18).pushfalse().setproperty(MN_WORD_WRAP)
+        asm.getlocal(18).pushfalse().setproperty(MN_MULTILINE)
+        asm.getlocal(18).getlocal(17).setproperty(MN_DEFAULT_TF)
+        asm.getlocal(18).getlex(MN_TF_AUTOSIZE).getproperty(MN_LEFT).setproperty(MN_AUTOSIZE)
+        asm.getlocal(18)
+        emit_text(asm)
+        asm.setproperty(MN_TEXT)
+        asm.findpropstrict(MN_MATRIX)
+        asm.pushdbl_val(1.0).pushdbl_val(0.0).pushdbl_val(0.0).pushdbl_val(1.0)
+        asm.pushdbl_val(360.0).getlocal(18).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply().subtract().convert_d()
+        asm.pushdbl_val(y_pos)
+        asm.constructprop(MN_MATRIX, 6).coerce(MN_MATRIX).setlocal(13)
+        asm.getlocal(14).getlocal(18).getlocal(13).callpropvoid(MN_DRAW, 2)
+
+    import math as _math
     rec = ctx.body_by_mid[72312]
     assert rec["ec"] == 0
     assert rec["code"][-1:] == b"\x47"
     a = Asm(ctx)
     emit_if_widescreen(a, "hrpg_skip")
-    a.findproperty(MN_LAYOUT).getproperty(MN_LAYOUT).pushdbl_val(UI_SCALE).initproperty(MN_SCALE)
+    # Hide all original quarter-circle children inside layout
+    a.findproperty(MN_LAYOUT).getproperty(MN_LAYOUT).getproperty(MN_NUM_CHILDREN).emit(b"\x73").setlocal(11)
+    a.pushbyte(0).emit(b"\x73").setlocal(10)
+    a.label("hrpg_hide_loop")
+    a.emit(b"\x09")
+    a.getlocal(10).getlocal(11).ifge("hrpg_hide_done")
+    a.findproperty(MN_LAYOUT).getproperty(MN_LAYOUT).getlocal(10).callproperty(MN_GET_CHILD_AT, 1).pushfalse().setproperty(MN_VISIBLE)
+    a.getlocal(10).pushbyte(1).add().emit(b"\x73").setlocal(10)
+    a.jump("hrpg_hide_loop")
+    a.label("hrpg_hide_done")
+    # Clamp rpRatio (local 9) to [0.0, 1.0]
+    a.getlocal(9).convert_d().setlocal(9)
+    a.getlocal(9).pushdbl_val(0.0).ifge("hrpg_r_lo")
+    a.pushdbl_val(0.0).setlocal(9)
+    a.label("hrpg_r_lo")
+    a.getlocal(9).pushdbl_val(1.0).iflt("hrpg_r_hi")
+    a.pushdbl_val(1.0).setlocal(9)
+    a.label("hrpg_r_hi")
+    # Compute dynamic centered X inside the left banner zone [0 .. islandLeft] -> local 15
+    # (layout local x=0 is the left edge of the screen; do NOT add maxRect.x!)
+    # islandW = max(1080, maxRect.width * 0.5); badgeX = max(24, (maxRect.width - islandW) * 0.25 - 230)
+    emit_maxrect_prop(a, MN_WIDTH); a.convert_d().pushdbl_val(0.5).multiply().convert_d().setlocal(15)
+    a.getlocal(15).pushdbl_val(1080.0).ifge("hrpg_iw_ok")
+    a.pushdbl_val(1080.0).setlocal(15)
+    a.label("hrpg_iw_ok")
+    emit_maxrect_prop(a, MN_WIDTH); a.convert_d().getlocal(15).subtract().convert_d().pushdbl_val(0.25).multiply().convert_d()
+    a.pushdbl_val(230.0).subtract().convert_d().setlocal(15)
+    a.getlocal(15).pushdbl_val(24.0).ifge("hrpg_bx_ok")
+    a.pushdbl_val(24.0).setlocal(15)
+    a.label("hrpg_bx_ok")
+    # Canvas 760x400 anchored at x=0.0, y=148.0; clean white circular rank gauge at (360, 200)
+    # blended into -2.2 deg speed-bar extensions matching the Home banner lines behind it.
+    # Matrix for rotating -2.2 deg (-0.0383972435 rad) around (360, 200):
+    _CX = 360.0
+    _BARS = (
+        # Left-anchored main white speed-ribbon body fusing screen edge -> circular bezel
+        (-30.0, 114.0, 390.0, 172.0, 0xFFFFFF, 0.99),
+        (-30.0,  78.0, 390.0,  26.0, 0xFFFFFF, 0.96),
+        (-30.0, 296.0, 390.0,  26.0, 0xFFFFFF, 0.96),
+        # Left-side inlaid cyan & yellow racing stripes matching the banner
+        (-30.0,  85.0, 255.0,   7.0, 0x00FCFF, 0.95),
+        (-30.0,  96.0, 185.0,   4.0, 0xFFFC00, 0.95),
+        (-30.0, 302.0, 235.0,   6.0, 0xFFFC00, 0.95),
+        (-30.0, 312.0, 165.0,   4.0, 0x00FCFF, 0.95),
+        # Right-side staggered trailing speed bars feathering off the circle
+        (360.0,  96.0, 295.0,  14.0, 0x00FCFF, 0.92),
+        (360.0, 114.0, 325.0,   5.0, 0xFFFFFF, 0.95),
+        (360.0, 276.0, 265.0,  12.0, 0xFFFC00, 0.92),
+        (360.0, 292.0, 215.0,   5.0, 0xFFFFFF, 0.90),
+    )
+    _ROT_COS = 0.9992629086578914
+    _ROT_SIN = -0.038387802497302685
+    _ROT_TX = -7.412207616301437
+    _ROT_TY = 13.967027167450685
+    # Layer 1: Soft outer drop shadow matching the entire blended bar+circle silhouette
+    a.findpropstrict(MN_SHAPE).constructprop(MN_SHAPE, 0).coerce(MN_SHAPE).setlocal(12)
+    a.getlocal(12).getproperty(MN_GRAPHICS).setlocal(13)
+    for _bx, _by, _bw, _bh, _bc, _ba in _BARS:
+        if _bc == 0xFFFFFF and _bh >= 12.0:
+            a.getlocal(13).pushint_val(0xFFFFFF).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+            a.getlocal(13).pushdbl_val(_bx).pushdbl_val(_by).pushdbl_val(_bw).pushdbl_val(_bh).callpropvoid(MN_DRAW_RECT, 4)
+            a.getlocal(13).callpropvoid(MN_END_FILL, 0)
+    a.getlocal(13).pushint_val(0xFFFFFF).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+    a.getlocal(13).pushdbl_val(_CX).pushdbl_val(200.0).pushdbl_val(184.0).callpropvoid(MN_DRAW_CIRCLE, 3)
+    a.getlocal(13).callpropvoid(MN_END_FILL, 0)
+    a.findpropstrict(MN_MATRIX).pushdbl_val(_ROT_COS).pushdbl_val(_ROT_SIN).pushdbl_val(-_ROT_SIN).pushdbl_val(_ROT_COS).pushdbl_val(_ROT_TX).pushdbl_val(_ROT_TY).constructprop(MN_MATRIX, 6).coerce(MN_MATRIX).setlocal(13)
+    a.findpropstrict(MN_BITMAP_DATA).pushint_val(760).pushint_val(400).pushtrue().pushint_val(0).constructprop(MN_BITMAP_DATA, 4).coerce(MN_BITMAP_DATA).setlocal(14)
+    a.getlocal(14).getlocal(12).getlocal(13).callpropvoid(MN_DRAW, 2)
+    a.getlex(MN_TEXTURE_CLS).getlocal(14).callproperty(MN_FROM_BITMAP_DATA, 1).coerce(MN_TEXTURE_CLS).setlocal(19)
+    a.findpropstrict(MN_IMAGE).getlocal(19).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(19)
+    a.getlocal(19).pushint_val(0x0B1926).setproperty(MN_COLOR)
+    a.getlocal(19).pushdbl_val(0.20).setproperty(MN_ALPHA)
+    a.getlocal(19).pushdbl_val(0.0).setproperty(MN_X)
+    a.getlocal(19).pushdbl_val(155.0).setproperty(MN_Y)
+    a.getlocal(19).pushfalse().setproperty(MN_TOUCHABLE)
+    a.findproperty(MN_LAYOUT).getproperty(MN_LAYOUT).getlocal(19).callpropvoid(MN_ADD_CHILD, 1)
+    # Layer 2: Blended -2.2 deg speed-bar backing shape (drawn first into 760x400 bmd)
+    a.findpropstrict(MN_SHAPE).constructprop(MN_SHAPE, 0).coerce(MN_SHAPE).setlocal(12)
+    a.getlocal(12).getproperty(MN_GRAPHICS).setlocal(13)
+    for _bx, _by, _bw, _bh, _bc, _ba in _BARS:
+        a.getlocal(13).pushint_val(_bc).pushdbl_val(_ba).callpropvoid(MN_BEGIN_FILL, 2)
+        a.getlocal(13).pushdbl_val(_bx).pushdbl_val(_by).pushdbl_val(_bw).pushdbl_val(_bh).callpropvoid(MN_DRAW_RECT, 4)
+        a.getlocal(13).callpropvoid(MN_END_FILL, 0)
+    a.findpropstrict(MN_MATRIX).pushdbl_val(_ROT_COS).pushdbl_val(_ROT_SIN).pushdbl_val(-_ROT_SIN).pushdbl_val(_ROT_COS).pushdbl_val(_ROT_TX).pushdbl_val(_ROT_TY).constructprop(MN_MATRIX, 6).coerce(MN_MATRIX).setlocal(13)
+    a.findpropstrict(MN_BITMAP_DATA).pushint_val(760).pushint_val(400).pushtrue().pushint_val(0).constructprop(MN_BITMAP_DATA, 4).coerce(MN_BITMAP_DATA).setlocal(14)
+    a.getlocal(14).getlocal(12).getlocal(13).callpropvoid(MN_DRAW, 2)
+    # Layer 3: Clean light circular rank medallion centered at (360, 200) on top of the bars
+    a.findpropstrict(MN_SHAPE).constructprop(MN_SHAPE, 0).coerce(MN_SHAPE).setlocal(12)
+    a.getlocal(12).getproperty(MN_GRAPHICS).setlocal(13)
+    # Subtle outer luminous teal halo ring (r=191)
+    a.getlocal(13).pushdbl_val(5.0).pushint_val(0x2BC4B6).pushdbl_val(0.22).callpropvoid(MN_LINE_STYLE, 3)
+    a.getlocal(13).pushdbl_val(_CX).pushdbl_val(200.0).pushdbl_val(191.0).callpropvoid(MN_DRAW_CIRCLE, 3)
+    # Thick pure-white porcelain outer bezel (r=184, hairline border 2px @ 0.08)
+    a.getlocal(13).pushint_val(0xFFFFFF).pushdbl_val(0.99).callpropvoid(MN_BEGIN_FILL, 2)
+    a.getlocal(13).pushdbl_val(2.0).pushint_val(0x000000).pushdbl_val(0.08).callpropvoid(MN_LINE_STYLE, 3)
+    a.getlocal(13).pushdbl_val(_CX).pushdbl_val(200.0).pushdbl_val(184.0).callpropvoid(MN_DRAW_CIRCLE, 3)
+    a.getlocal(13).callpropvoid(MN_END_FILL, 0)
+    # Subtle recessed inner dial face (r=136, cool tint 0xF3F7FA + crisp 1.5px hairline 0xDCE4EC)
+    a.getlocal(13).pushint_val(0xF3F7FA).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+    a.getlocal(13).pushdbl_val(1.5).pushint_val(0xDCE4EC).pushdbl_val(1.0).callpropvoid(MN_LINE_STYLE, 3)
+    a.getlocal(13).pushdbl_val(_CX).pushdbl_val(200.0).pushdbl_val(136.0).callpropvoid(MN_DRAW_CIRCLE, 3)
+    a.getlocal(13).callpropvoid(MN_END_FILL, 0)
+    # 12 delicate radial watchmaker tick marks on the white bezel (r=166..174)
+    for _k in range(12):
+        _ang = -_math.pi * 0.5 + _k * (_math.pi / 6.0)
+        _is_card = (_k % 3 == 0)
+        _r0 = 166.0 if _is_card else 168.5
+        _r1 = 174.5 if _is_card else 173.0
+        _col = 0x24C2B3 if _is_card else 0xC8D3DF
+        _alp = 0.72 if _is_card else 0.85
+        _lw = 2.6 if _is_card else 1.6
+        a.getlocal(13).pushdbl_val(_lw).pushint_val(_col).pushdbl_val(_alp).callpropvoid(MN_LINE_STYLE, 3)
+        a.getlocal(13).pushdbl_val(_CX + _r0 * _math.cos(_ang)).pushdbl_val(200.0 + _r0 * _math.sin(_ang)).callpropvoid(MN_MOVE_TO, 2)
+        a.getlocal(13).pushdbl_val(_CX + _r1 * _math.cos(_ang)).pushdbl_val(200.0 + _r1 * _math.sin(_ang)).callpropvoid(MN_LINE_TO, 2)
+    # Flanking teal accent dashes beside RANK label + thin hairline divider above NEXT RP
+    a.getlocal(13).pushdbl_val(0.0).pushint_val(0).pushdbl_val(0.0).callpropvoid(MN_LINE_STYLE, 3)
+    for _rx, _ry, _rw, _rh, _rc, _ra in (
+        (_CX - 50.0, 130.0, 18.0, 2.5, 0x24C2B3, 0.65),
+        (_CX + 32.0, 130.0, 18.0, 2.5, 0x24C2B3, 0.65),
+        (_CX - 52.0, 236.0, 104.0, 1.5, 0xD5DFE8, 1.0),
+    ):
+        a.getlocal(13).pushint_val(_rc).pushdbl_val(_ra).callpropvoid(MN_BEGIN_FILL, 2)
+        a.getlocal(13).pushdbl_val(_rx).pushdbl_val(_ry).pushdbl_val(_rw).pushdbl_val(_rh).callpropvoid(MN_DRAW_RECT, 4)
+        a.getlocal(13).callpropvoid(MN_END_FILL, 0)
+    # Deep slate progress track ring (r=148, stroke=18 -> white bezel=27px)
+    a.getlocal(13).pushdbl_val(18.0).pushint_val(0x262E38).pushdbl_val(1.0).callpropvoid(MN_LINE_STYLE, 3)
+    a.getlocal(13).pushdbl_val(_CX).pushdbl_val(200.0).pushdbl_val(148.0).callpropvoid(MN_DRAW_CIRCLE, 3)
+    # Dual-tone glossy teal progress arc clockwise from 12 o'clock (-PI/2)
+    a.getlocal(9).pushdbl_val(0.005).iflt("hrpg_arc_done")
+    a.getlocal(13).pushdbl_val(18.0).pushint_val(0x24C2B3).pushdbl_val(1.0).callpropvoid(MN_LINE_STYLE, 3)
+    a.getlocal(13).pushdbl_val(_CX).pushdbl_val(52.0).callpropvoid(MN_MOVE_TO, 2)
+    a.pushint_val(96).setlocal(11)
+    a.pushbyte(1).emit(b"\x73").setlocal(10)
+    a.label("hrpg_arc_loop")
+    a.emit(b"\x09")
+    a.getlocal(10).getlocal(11).ifgt("hrpg_arc_s1_done")
+    a.pushdbl_val(-1.5707963267948966)
+    a.getlocal(9).pushdbl_val(6.283185307179586).multiply()
+    a.getlocal(10).convert_d().pushdbl_val(96.0).divide().multiply()
+    a.add().convert_d().setlocal(19)
+    a.getlocal(13)
+    a.pushdbl_val(_CX).pushdbl_val(148.0).getlex(MN_TRIG_CLS).getlocal(19).callproperty(MN_COS, 1).convert_d().multiply().add().convert_d()
+    a.pushdbl_val(200.0).pushdbl_val(148.0).getlex(MN_TRIG_CLS).getlocal(19).callproperty(MN_SIN, 1).convert_d().multiply().add().convert_d()
+    a.callpropvoid(MN_LINE_TO, 2)
+    a.getlocal(10).pushbyte(1).add().emit(b"\x73").setlocal(10)
+    a.jump("hrpg_arc_loop")
+    a.label("hrpg_arc_s1_done")
+    # Specular inner aqua sheen along the arc
+    a.getlocal(13).pushdbl_val(6.0).pushint_val(0x7CF5EA).pushdbl_val(0.58).callpropvoid(MN_LINE_STYLE, 3)
+    a.getlocal(13).pushdbl_val(_CX).pushdbl_val(52.0).callpropvoid(MN_MOVE_TO, 2)
+    a.pushbyte(1).emit(b"\x73").setlocal(10)
+    a.label("hrpg_sheen_loop")
+    a.emit(b"\x09")
+    a.getlocal(10).getlocal(11).ifgt("hrpg_sheen_done")
+    a.pushdbl_val(-1.5707963267948966)
+    a.getlocal(9).pushdbl_val(6.283185307179586).multiply()
+    a.getlocal(10).convert_d().pushdbl_val(96.0).divide().multiply()
+    a.add().convert_d().setlocal(19)
+    a.getlocal(13)
+    a.pushdbl_val(_CX).pushdbl_val(148.0).getlex(MN_TRIG_CLS).getlocal(19).callproperty(MN_COS, 1).convert_d().multiply().add().convert_d()
+    a.pushdbl_val(200.0).pushdbl_val(148.0).getlex(MN_TRIG_CLS).getlocal(19).callproperty(MN_SIN, 1).convert_d().multiply().add().convert_d()
+    a.callpropvoid(MN_LINE_TO, 2)
+    a.getlocal(10).pushbyte(1).add().emit(b"\x73").setlocal(10)
+    a.jump("hrpg_sheen_loop")
+    a.label("hrpg_sheen_done")
+    # Crisp glowing tip indicator dot at leading head of progress arc
+    a.getlocal(13).pushdbl_val(0.0).pushint_val(0).pushdbl_val(0.0).callpropvoid(MN_LINE_STYLE, 3)
+    a.getlocal(13).pushint_val(0x24C2B3).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+    a.getlocal(13)
+    a.pushdbl_val(_CX).pushdbl_val(148.0).getlex(MN_TRIG_CLS).getlocal(19).callproperty(MN_COS, 1).convert_d().multiply().add().convert_d()
+    a.pushdbl_val(200.0).pushdbl_val(148.0).getlex(MN_TRIG_CLS).getlocal(19).callproperty(MN_SIN, 1).convert_d().multiply().add().convert_d()
+    a.pushdbl_val(10.5).callpropvoid(MN_DRAW_CIRCLE, 3)
+    a.getlocal(13).callpropvoid(MN_END_FILL, 0)
+    a.getlocal(13).pushint_val(0xFFFFFF).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+    a.getlocal(13)
+    a.pushdbl_val(_CX).pushdbl_val(148.0).getlex(MN_TRIG_CLS).getlocal(19).callproperty(MN_COS, 1).convert_d().multiply().add().convert_d()
+    a.pushdbl_val(200.0).pushdbl_val(148.0).getlex(MN_TRIG_CLS).getlocal(19).callproperty(MN_SIN, 1).convert_d().multiply().add().convert_d()
+    a.pushdbl_val(5.2).callpropvoid(MN_DRAW_CIRCLE, 3)
+    a.getlocal(13).callpropvoid(MN_END_FILL, 0)
+    a.label("hrpg_arc_done")
+    # Composite medallion on top of the speed-bar BitmapData
+    a.getlocal(14).getlocal(12).callpropvoid(MN_DRAW, 1)
+    # Get World Flipper's embedded font name
+    a.getlex(MN_FONT_GETTER_CLS).callproperty(MN_GET_FONT, 0).coerce(MN_FONT).getproperty(MN_FONT_NAME).setlocal(16)
+    # 1. Player name
+    emit_rank_text(a, lambda asm: asm.findproperty(MN_PEEK).getproperty(MN_PEEK).callproperty(MN_GET_PLAYER_NAME, 0).coerce(MN_STR_CLS), 21, 0x52606D, 90.0)
+    # 2. RANK label
+    emit_rank_text(a, lambda asm: asm.pushstr("RANK"), 15, 0x1CAFA1, 120.0)
+    # 3. Rank number
+    emit_rank_text(a, lambda asm: asm.getlex(MN_STD).findproperty(MN_PEEK).getproperty(MN_PEEK).callproperty(MN_GET_RANK, 0).emit(b"\x73").callproperty(MN_STRING, 1).coerce(MN_STR_CLS), 92, 0x1B222A, 132.0)
+    # 4. NEXT <n> RP
+    emit_rank_text(a, lambda asm: asm.pushstr("NEXT ").findproperty(MN_PEEK).getproperty(MN_PEEK).callproperty(MN_TO_NEXT_RANK, 0).emit(b"\x73").add().pushstr(" RP").add().coerce(MN_STR_CLS), 17, 0x64748B, 247.0)
+    # Upload texture & place blended speed-bar rank widget flush at left screen edge
+    a.getlex(MN_TEXTURE_CLS).getlocal(14).callproperty(MN_FROM_BITMAP_DATA, 1).coerce(MN_TEXTURE_CLS).setlocal(19)
+    a.findpropstrict(MN_IMAGE).getlocal(19).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(19)
+    a.getlocal(19).pushdbl_val(0.0).setproperty(MN_X)
+    a.getlocal(19).pushdbl_val(148.0).setproperty(MN_Y)
+    a.getlocal(19).pushfalse().setproperty(MN_TOUCHABLE)
+    a.findproperty(MN_LAYOUT).getproperty(MN_LAYOUT).getlocal(19).callpropvoid(MN_ADD_CHILD, 1)
     a.label("hrpg_skip")
     rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
-    rec["ms"] = max(rec["ms"], 10)
+    parse_instructions(rec["code"])
+    rec["lc"] = max(rec["lc"], 20)
+    rec["ms"] = max(rec["ms"], 12)
 
     # 25. PauseButtonView (#60892): scale in-game pause button & badge 1.5x anchored to top-left
     # Note: PauseButtonView has no this.maxRect field; _loc6_ holds param1.globalLogic.getMaxRect().
@@ -1406,6 +1690,390 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
         )
         rec["code"] = b"\x47"
         parse_instructions(rec["code"])
+
+    # 33. MacBook Dynamic Island top header bar in widescreen (safeArea.width > 1200):
+    #     - HeaderMenu.getHeaderPosition (#37344): center the header horizontally with
+    #       islandW = max(1080, safeArea.width * 0.5). AttentionButton follows automatically
+    #       because getAttentionButtonPosition (#37350) adds its offset to getHeaderPosition.
+    #     - HeaderMenuView.run (#37365): compute effectiveW = max(1080, safeArea.width * 0.5),
+    #       size stamina_bar / right_align_container / notch filler to effectiveW (keeping
+    #       this.region at full safeArea.width), hide the flat full-width background image,
+    #       and draw a crisp anti-aliased 9-slice white rounded-bottom pill with hairline
+    #       border and soft drop shadow behind all header elements.
+    MN_SHAPE = 49483
+    MN_GRAPHICS = 5018
+    MN_BEGIN_FILL = 49693
+    MN_DRAW_RECT = 49694
+    MN_DRAW_CIRCLE = 46925
+    MN_END_FILL = 49695
+    MN_BITMAP_DATA = 7811
+    MN_DRAW = 6539
+    MN_TEXTURE_CLS = 7810
+    MN_FROM_BITMAP_DATA = 7812
+    MN_SCALE9_GRID = 30299
+    MN_RECTANGLE = 2988
+    MN_TOUCHABLE = 4871
+
+    def emit_safe_area_width(asm: Asm) -> None:
+        asm.findproperty(MN_SAFE_AREA).getproperty(MN_SAFE_AREA).getproperty(MN_WIDTH).convert_d()
+
+    # 33a. HeaderMenu.getHeaderPosition (#37344)
+    rec = ctx.body_by_mid[37344]
+    pat_hdr_pos = bytes.fromhex("d0 30 5e c5 d8 01 66 c5 d8 01 66 f6 25 75 d6")
+    assert rec["code"][:len(pat_hdr_pos)] == pat_hdr_pos, "HeaderMenu.getHeaderPosition (#37344) signature mismatch"
+    a = Asm(ctx)
+    emit_safe_area_width(a)
+    a.pushdbl_val(1200.0).iflt("hdr_pos_skip")
+    emit_safe_area_width(a)
+    a.pushdbl_val(0.5).multiply().convert_d().setlocal(4)
+    a.getlocal(4).pushdbl_val(1080.0).ifge("hdr_pos_wok")
+    a.pushdbl_val(1080.0).setlocal(4)
+    a.label("hdr_pos_wok")
+    a.getlocal(2)
+    emit_safe_area_width(a)
+    a.getlocal(4).subtract().convert_d()
+    a.pushdbl_val(0.5).multiply().convert_d()
+    a.add().convert_d().setlocal(2)
+    a.label("hdr_pos_skip")
+    rec["code"] = splice_and_relocate(rec["code"], len(pat_hdr_pos), 0, a.build())
+    parse_instructions(rec["code"])
+    rec["lc"] = max(rec["lc"], 5)
+    rec["ms"] = max(rec["ms"], 6)
+
+    # 33b. HeaderMenuView.run (#37365)
+    rec = ctx.body_by_mid[37365]
+    pat_sw = bytes.fromhex("5e c5 d8 01 66 c5 d8 01 66 92 01")
+    sw_offs = []
+    search_pos = 0
+    while True:
+        idx = rec["code"].find(pat_sw, search_pos)
+        if idx == -1:
+            break
+        sw_offs.append(idx)
+        search_pos = idx + 1
+    assert sw_offs == [253, 1174, 1543, 1562, 1614], f"Unexpected safeArea.width offsets in #37365: {sw_offs}"
+    pat_after_region = bytes.fromhex("4a ac 17 04 68 a1 f9 01")
+    assert rec["code"][265:273] == pat_after_region, "HeaderMenuView.run region init signature mismatch"
+    pat_after_right_x = bytes.fromhex("68 f6 25")
+    assert rec["code"][1573:1576] == pat_after_right_x, "HeaderMenuView.run right.x signature mismatch"
+
+    def emit_pill_layer(asm: Asm, tex_reg: int, grid_reg: int, tmp_reg: int,
+                        x_val: float, w_extra: float, h_extra: float,
+                        tint_rgb=None, alpha_val=None) -> None:
+        asm.findpropstrict(MN_IMAGE).getlocal(tex_reg).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(tmp_reg)
+        asm.getlocal(tmp_reg).getlocal(grid_reg).setproperty(MN_SCALE9_GRID)
+        if tint_rgb is not None:
+            asm.getlocal(tmp_reg).pushint_val(tint_rgb).setproperty(MN_COLOR)
+        if alpha_val is not None:
+            asm.getlocal(tmp_reg).pushdbl_val(alpha_val).setproperty(MN_ALPHA)
+        asm.getlocal(tmp_reg).getlocal(14)
+        if w_extra:
+            asm.pushdbl_val(w_extra).add().convert_d()
+        asm.setproperty(MN_WIDTH)
+        asm.getlocal(tmp_reg).getlocal(15)
+        if h_extra:
+            asm.pushdbl_val(h_extra).add().convert_d()
+        asm.setproperty(MN_HEIGHT)
+        asm.getlocal(tmp_reg).pushdbl_val(x_val).setproperty(MN_X)
+        asm.getlocal(tmp_reg).pushdbl_val(0.0).setproperty(MN_Y)
+        asm.getlocal(tmp_reg).pushfalse().setproperty(MN_TOUCHABLE)
+        asm.findproperty(MN_HEADER_MENU).getproperty(MN_HEADER_MENU).getlocal(tmp_reg).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+
+    a_pill = Asm(ctx)
+    emit_safe_area_width(a_pill)
+    a_pill.pushdbl_val(1200.0).iflt("hdr_pill_skip")
+    # Hide original full-width flat background image (local 1)
+    a_pill.getlocal(1).pushfalse().setproperty(MN_VISIBLE)
+    # pillH = max(96.0, local 2) where local 2 = bg.height - 12 (~119)
+    a_pill.getlocal(2).convert_d().setlocal(15)
+    a_pill.getlocal(15).pushdbl_val(96.0).ifge("hdr_pill_hok")
+    a_pill.pushdbl_val(96.0).setlocal(15)
+    a_pill.label("hdr_pill_hok")
+    # Build anti-aliased 128x128 opaque white rounded-bottom pill (radius 32)
+    a_pill.findpropstrict(MN_SHAPE).constructprop(MN_SHAPE, 0).coerce(MN_SHAPE).setlocal(16)
+    a_pill.getlocal(16).getproperty(MN_GRAPHICS).setlocal(17)
+    for rx, ry, rw, rh in ((0, 0, 128, 97), (31, 95, 66, 33)):
+        a_pill.getlocal(17).pushint_val(0xFFFFFF).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+        a_pill.getlocal(17).pushint_val(rx).pushint_val(ry).pushint_val(rw).pushint_val(rh).callpropvoid(MN_DRAW_RECT, 4)
+        a_pill.getlocal(17).callpropvoid(MN_END_FILL, 0)
+    for cx, cy, cr in ((32, 96, 32), (96, 96, 32)):
+        a_pill.getlocal(17).pushint_val(0xFFFFFF).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+        a_pill.getlocal(17).pushint_val(cx).pushint_val(cy).pushint_val(cr).callpropvoid(MN_DRAW_CIRCLE, 3)
+        a_pill.getlocal(17).callpropvoid(MN_END_FILL, 0)
+    # Rasterize to BitmapData (local 17) then upload as Starling Texture (local 16)
+    a_pill.findpropstrict(MN_BITMAP_DATA).pushint_val(128).pushint_val(128).pushtrue().pushint_val(0).constructprop(MN_BITMAP_DATA, 4).coerce(MN_BITMAP_DATA).setlocal(17)
+    a_pill.getlocal(17).getlocal(16).callpropvoid(MN_DRAW, 1)
+    a_pill.getlex(MN_TEXTURE_CLS).getlocal(17).callproperty(MN_FROM_BITMAP_DATA, 1).coerce(MN_TEXTURE_CLS).setlocal(16)
+    # scale9Grid = new Rectangle(32, 16, 64, 74) -> local 17
+    a_pill.findpropstrict(MN_RECTANGLE).pushdbl_val(32.0).pushdbl_val(16.0).pushdbl_val(64.0).pushdbl_val(74.0).constructprop(MN_RECTANGLE, 4).coerce(MN_RECTANGLE).setlocal(17)
+    # Layer order (each addChildAt(..., 0) pushes earlier layers forward):
+    #   pill (frontmost), subtle border (middle), soft shadow (backmost)
+    emit_pill_layer(a_pill, 16, 17, 18, 0.0, 0.0, 0.0)
+    emit_pill_layer(a_pill, 16, 17, 18, -1.5, 3.0, 2.0, tint_rgb=0x000000, alpha_val=0.08)
+    emit_pill_layer(a_pill, 16, 17, 18, -5.0, 10.0, 6.0, tint_rgb=0x000000, alpha_val=0.14)
+    a_pill.label("hdr_pill_skip")
+
+    a_w = Asm(ctx)
+    emit_safe_area_width(a_w)
+    a_w.setlocal(14)
+    a_w.getlocal(14).pushdbl_val(1200.0).iflt("hdr_w_done")
+    a_w.getlocal(14).pushdbl_val(0.5).multiply().convert_d().setlocal(14)
+    a_w.getlocal(14).pushdbl_val(1080.0).ifge("hdr_w_done")
+    a_w.pushdbl_val(1080.0).setlocal(14)
+    a_w.label("hdr_w_done")
+
+    # Apply splices strictly from highest offset to lowest offset
+    get_l14 = Asm(ctx).getlocal(14).build()
+    code365 = rec["code"]
+    code365 = splice_and_relocate(code365, 1614, len(pat_sw), get_l14)
+    code365 = splice_and_relocate(code365, 1576, 0, a_pill.build())
+    code365 = splice_and_relocate(code365, 1562, len(pat_sw), get_l14)
+    code365 = splice_and_relocate(code365, 1543, len(pat_sw), get_l14)
+    code365 = splice_and_relocate(code365, 1174, len(pat_sw), get_l14)
+    code365 = splice_and_relocate(code365, 273, 0, a_w.build())
+    rec["code"] = code365
+    parse_instructions(rec["code"])
+    rec["lc"] = max(rec["lc"], 19)
+    rec["ms"] = max(rec["ms"], 12)
+
+    # 33c. HudAttentionNotificationManagerView.run (#80316): align notification popup stack
+    #      to the Dynamic Island left edge (right beneath the bell icon) and clip x < layer.x
+    #      so slide-in/slide-out animations emerge cleanly from the island's left edge.
+    MN_SPRITE = 6532
+    MN_PARENT_LAYER = 28832
+    MN_MASK = 28816
+
+    rec = ctx.body_by_mid[80316]
+    pat_notif_x = (
+        b"\x5e" + enc_u30(MN_LAYER) + b"\x66" + enc_u30(MN_LAYER) +
+        b"\xd2\x66" + enc_u30(MN_X) + b"\x68" + enc_u30(MN_X)
+    )
+    off_notif = find_pattern(rec["code"], pat_notif_x, "HudAttentionNotificationManagerView.run layer.x")
+    a_notif = Asm(ctx)
+    a_notif.getlocal(2).getproperty(MN_WIDTH).convert_d().pushdbl_val(1200.0).iflt("notif_x_skip")
+    a_notif.getlocal(2).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply().convert_d().setlocal(14)
+    a_notif.getlocal(14).pushdbl_val(1080.0).ifge("notif_x_wok")
+    a_notif.pushdbl_val(1080.0).setlocal(14)
+    a_notif.label("notif_x_wok")
+    a_notif.findproperty(MN_LAYER).getproperty(MN_LAYER)
+    a_notif.getlocal(2).getproperty(MN_X).convert_d()
+    a_notif.getlocal(2).getproperty(MN_WIDTH).convert_d().getlocal(14).subtract().convert_d()
+    a_notif.pushdbl_val(0.5).multiply().convert_d()
+    a_notif.add().convert_d()
+    a_notif.setproperty(MN_X)
+    # Clean full-height rectangular clipQuad at x = layer.x - 2 so slide-in/out clips
+    # neatly at the Dynamic Island's left edge without ever vertically cropping any card.
+    a_notif.findpropstrict(MN_QUAD)
+    a_notif.getlocal(2).getproperty(MN_WIDTH).convert_d()
+    a_notif.findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_X).convert_d()
+    a_notif.getlocal(2).getproperty(MN_X).convert_d().subtract().subtract().pushdbl_val(2.0).add().convert_d()
+    a_notif.getlocal(2).getproperty(MN_HEIGHT).convert_d()
+    a_notif.pushint_val(0xFFFFFF)
+    a_notif.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(15)
+    a_notif.getlocal(15).findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_X).convert_d().pushdbl_val(2.0).subtract().convert_d().setproperty(MN_X)
+    a_notif.getlocal(15).getlocal(2).getproperty(MN_Y).setproperty(MN_Y)
+    a_notif.getlocal(15).pushfalse().setproperty(MN_VISIBLE)
+    a_notif.findproperty(MN_PARENT_LAYER).getproperty(MN_PARENT_LAYER).getlocal(15).callpropvoid(MN_ADD_CHILD, 1)
+    a_notif.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(15).setproperty(MN_MASK)
+    a_notif.label("notif_x_skip")
+    rec["code"] = splice_and_relocate(rec["code"], off_notif + len(pat_notif_x), 0, a_notif.build())
+    parse_instructions(rec["code"])
+    rec["lc"] = max(rec["lc"], 16)
+    rec["ms"] = max(rec["ms"], 11)
+
+    # 33d. HudAttentionNotificationView.run (#80326): per-card rounded-left mask on this.layer
+    #      (unparented local-space mask, r=11, y=10.4..111.8) + crisp 3.6px white rounded-left
+    #      border frame aligned to the exact native card borders (y=12.2..110.0 center).
+    MN_MANAGER = 41699
+    MN_GET_MAX_RECT = 61364
+    MN_OPEN_QUAD = 61394
+    rec = ctx.body_by_mid[80326]
+    assert rec["ec"] == 0 and rec["code"][-1:] == b"\x47", "HudAttentionNotificationView.run (#80326) signature mismatch"
+    a_nv = Asm(ctx)
+    a_nv.findproperty(MN_MANAGER).getproperty(MN_MANAGER).getproperty(MN_PEEK).callproperty(MN_GET_MAX_RECT, 0).getproperty(MN_WIDTH).convert_d().pushdbl_val(1200.0).iflt("nv_skip")
+    # 1) Unparented local-space rounded-left mask sprite on this.layer (r=11, y=10.4..111.8)
+    a_nv.findpropstrict(MN_SPRITE).constructprop(MN_SPRITE, 0).coerce(MN_SPRITE).setlocal(7)
+    a_nv.findpropstrict(MN_SHAPE).constructprop(MN_SHAPE, 0).coerce(MN_SHAPE).setlocal(8)
+    a_nv.getlocal(8).getproperty(MN_GRAPHICS).setlocal(9)
+    for _ox, _oy, _ow, _oh in ((11.0, 10.4, 21.0, 101.4), (0.0, 21.4, 11.0, 79.4)):
+        a_nv.getlocal(9).pushint_val(0xFFFFFF).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+        a_nv.getlocal(9).pushdbl_val(_ox).pushdbl_val(_oy).pushdbl_val(_ow).pushdbl_val(_oh).callpropvoid(MN_DRAW_RECT, 4)
+        a_nv.getlocal(9).callpropvoid(MN_END_FILL, 0)
+    for _cy in (21.4, 100.8):
+        a_nv.getlocal(9).pushint_val(0xFFFFFF).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+        a_nv.getlocal(9).pushdbl_val(11.0).pushdbl_val(_cy).pushdbl_val(11.0).callpropvoid(MN_DRAW_CIRCLE, 3)
+        a_nv.getlocal(9).callpropvoid(MN_END_FILL, 0)
+    a_nv.findpropstrict(MN_BITMAP_DATA).pushint_val(32).pushint_val(130).pushtrue().pushint_val(0).constructprop(MN_BITMAP_DATA, 4).coerce(MN_BITMAP_DATA).setlocal(10)
+    a_nv.getlocal(10).getlocal(8).callpropvoid(MN_DRAW, 1)
+    a_nv.getlex(MN_TEXTURE_CLS).getlocal(10).callproperty(MN_FROM_BITMAP_DATA, 1).coerce(MN_TEXTURE_CLS).setlocal(8)
+    a_nv.findpropstrict(MN_IMAGE).getlocal(8).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(8)
+    a_nv.getlocal(7).getlocal(8).callpropvoid(MN_ADD_CHILD, 1)
+    # Right unclipped Quad covering badges, expanded body, Trash, and Join buttons
+    a_nv.findpropstrict(MN_QUAD).pushdbl_val(740.0).pushdbl_val(220.0).pushint_val(0xFFFFFF).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(8)
+    a_nv.getlocal(8).pushdbl_val(32.0).setproperty(MN_X)
+    a_nv.getlocal(8).pushdbl_val(-40.0).setproperty(MN_Y)
+    a_nv.getlocal(7).getlocal(8).callpropvoid(MN_ADD_CHILD, 1)
+    a_nv.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(7).setproperty(MN_MASK)
+    # 2) Crisp 3.6px white rounded-left border frame aligned to y=12.2..110.0 center
+    a_nv.findpropstrict(MN_SHAPE).constructprop(MN_SHAPE, 0).coerce(MN_SHAPE).setlocal(7)
+    a_nv.getlocal(7).getproperty(MN_GRAPHICS).setlocal(8)
+    a_nv.getlocal(8).pushdbl_val(3.6).pushint_val(0xFFFFFF).pushdbl_val(1.0).callpropvoid(MN_LINE_STYLE, 3)
+    a_nv.getlocal(8).pushdbl_val(24.0).pushdbl_val(12.2).callpropvoid(MN_MOVE_TO, 2)
+    a_nv.getlocal(8).pushdbl_val(11.0).pushdbl_val(12.2).callpropvoid(MN_LINE_TO, 2)
+    for k in range(1, 9):
+        ang = -1.5707963267948966 - (1.5707963267948966 * k / 8.0)
+        a_nv.getlocal(8).pushdbl_val(11.0 + 9.2 * _math.cos(ang)).pushdbl_val(21.4 + 9.2 * _math.sin(ang)).callpropvoid(MN_LINE_TO, 2)
+    a_nv.getlocal(8).pushdbl_val(1.8).pushdbl_val(100.8).callpropvoid(MN_LINE_TO, 2)
+    for k in range(1, 9):
+        ang = 3.141592653589793 - (1.5707963267948966 * k / 8.0)
+        a_nv.getlocal(8).pushdbl_val(11.0 + 9.2 * _math.cos(ang)).pushdbl_val(100.8 + 9.2 * _math.sin(ang)).callpropvoid(MN_LINE_TO, 2)
+    a_nv.getlocal(8).pushdbl_val(24.0).pushdbl_val(110.0).callpropvoid(MN_LINE_TO, 2)
+    a_nv.findpropstrict(MN_BITMAP_DATA).pushint_val(26).pushint_val(130).pushtrue().pushint_val(0).constructprop(MN_BITMAP_DATA, 4).coerce(MN_BITMAP_DATA).setlocal(9)
+    a_nv.getlocal(9).getlocal(7).callpropvoid(MN_DRAW, 1)
+    a_nv.getlex(MN_TEXTURE_CLS).getlocal(9).callproperty(MN_FROM_BITMAP_DATA, 1).coerce(MN_TEXTURE_CLS).setlocal(7)
+    a_nv.findpropstrict(MN_IMAGE).getlocal(7).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(7)
+    a_nv.getlocal(7).pushdbl_val(0.0).setproperty(MN_X)
+    a_nv.getlocal(7).pushdbl_val(0.0).setproperty(MN_Y)
+    a_nv.getlocal(7).pushfalse().setproperty(MN_TOUCHABLE)
+    a_nv.getlocal(7).pushfalse().setproperty(MN_VISIBLE)
+    a_nv.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(7).callpropvoid(MN_ADD_CHILD, 1)
+    a_nv.label("nv_skip")
+    rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a_nv.build())
+    parse_instructions(rec["code"])
+    rec["lc"] = max(rec["lc"], 11)
+    rec["ms"] = max(rec["ms"], 11)
+
+    # 33e. HudAttentionNotificationView.draw (#80331): sync left-border Image visibility
+    #      with openQuad.visible so brackets never linger when the bell is closed or empty.
+    rec = ctx.body_by_mid[80331]
+    assert rec["ec"] == 0 and rec["code"][-1:] == b"\x47", "HudAttentionNotificationView.draw (#80331) signature mismatch"
+    a_nvd = Asm(ctx)
+    a_nvd.findproperty(MN_OPEN_QUAD).getproperty(MN_OPEN_QUAD).pushnull().ifeq("nvd_done")
+    a_nvd.findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_NUM_CHILDREN).emit(b"\x73").setlocal(5)
+    a_nvd.pushbyte(0).emit(b"\x73").setlocal(6)
+    a_nvd.label("nvd_loop")
+    a_nvd.emit(b"\x09")
+    a_nvd.getlocal(6).getlocal(5).ifge("nvd_done")
+    a_nvd.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(6).callproperty(MN_GET_CHILD_AT, 1).setlocal(7)
+    a_nvd.getlocal(7).getlex(MN_IMAGE).emit(b"\xb3")  # istypelate
+    a_nvd.branch(0x12, "nvd_next")  # iffalse
+    a_nvd.getlocal(7).findproperty(MN_OPEN_QUAD).getproperty(MN_OPEN_QUAD).getproperty(MN_VISIBLE).setproperty(MN_VISIBLE)
+    a_nvd.label("nvd_next")
+    a_nvd.getlocal(6).pushbyte(1).add().emit(b"\x73").setlocal(6)
+    a_nvd.jump("nvd_loop")
+    a_nvd.label("nvd_done")
+    rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a_nvd.build())
+    parse_instructions(rec["code"])
+    rec["lc"] = max(rec["lc"], 8)
+    rec["ms"] = max(rec["ms"], 6)
+
+    # 34. HomeSwitcherView.run (#72361): extend the -15 deg diagonal character banner
+    #     (backgroundDecoration, maskQuad, and separatorBorder) symmetrically along
+    #     each element's own local X axis so neither end cuts off mid-screen next to
+    #     the widescreen Dynamic Island.
+    #     Note: separatorBorder may nest unrotated wrappers around the -15 deg bar
+    #     (or bake -15 deg into a bitmap), so walk down to rotated nodes first;
+    #     only scale nodes with |m.b| > 0.01 (never flatten an unrotated container!).
+    #     If no rotated node exists, add a full-width -15 deg white Quad fallback.
+    MN_TRANS_MATRIX = 4877
+    MN_TRANSFORM_PT = 50942
+    MN_POINT = 2984
+    MN_MAT_B = 281
+    MN_MASK_QUAD = 29900
+    MN_SEP_BORDER = 57202
+    MN_BG_DECO = 57203
+    MN_DISP_CONTAINER = 4873
+    MN_ARRAY = 6
+    MN_PUSH = 61
+    MN_LENGTH = 32
+    MN_IDX = 14
+    MN_PIVOT_X = 4856
+    MN_PIVOT_Y = 4857
+    MN_ROTATION = 6533
+
+    def emit_extend_along_local_x(asm: Asm, obj_reg: int, scale_factor: float, pfx: str) -> None:
+        # Locals: 3=bounds(Rect), 4=center(Point), 5=p0(Point), 6=p1(Point)
+        asm.getlocal(obj_reg).pushnull().ifeq(pfx + "_done")
+        asm.getlocal(obj_reg).getlocal(obj_reg).callproperty(MN_GET_BOUNDS, 1).coerce(MN_RECTANGLE).setlocal(3)
+        asm.getlocal(3).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.0).iflt(pfx + "_done")
+        asm.getlocal(3).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.0).ifeq(pfx + "_done")
+        asm.findpropstrict(MN_POINT)
+        asm.getlocal(3).getproperty(MN_X).convert_d()
+        asm.getlocal(3).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply().add().convert_d()
+        asm.getlocal(3).getproperty(MN_Y).convert_d()
+        asm.getlocal(3).getproperty(MN_HEIGHT).convert_d().pushdbl_val(0.5).multiply().add().convert_d()
+        asm.constructprop(MN_POINT, 2).coerce(MN_POINT).setlocal(4)
+        asm.getlocal(obj_reg).getproperty(MN_TRANS_MATRIX).getlocal(4).callproperty(MN_TRANSFORM_PT, 1).coerce(MN_POINT).setlocal(5)
+        asm.getlocal(obj_reg).getlocal(obj_reg).getproperty(MN_SCALEX).convert_d().pushdbl_val(scale_factor).multiply().convert_d().setproperty(MN_SCALEX)
+        asm.getlocal(obj_reg).getproperty(MN_TRANS_MATRIX).getlocal(4).callproperty(MN_TRANSFORM_PT, 1).coerce(MN_POINT).setlocal(6)
+        asm.getlocal(obj_reg).getlocal(obj_reg).getproperty(MN_X).convert_d()
+        asm.getlocal(5).getproperty(MN_X).convert_d().getlocal(6).getproperty(MN_X).convert_d().subtract().add().convert_d()
+        asm.setproperty(MN_X)
+        asm.getlocal(obj_reg).getlocal(obj_reg).getproperty(MN_Y).convert_d()
+        asm.getlocal(5).getproperty(MN_Y).convert_d().getlocal(6).getproperty(MN_Y).convert_d().subtract().add().convert_d()
+        asm.setproperty(MN_Y)
+        asm.label(pfx + "_done")
+
+    rec = ctx.body_by_mid[72361]
+    assert rec["ec"] == 0 and rec["code"][-1:] == b"\x47", "HomeSwitcherView.run (#72361) signature mismatch"
+    a_hs = Asm(ctx)
+    emit_safe_area_width(a_hs)
+    a_hs.pushdbl_val(1200.0).iflt("hs_ext_skip")
+    # Extend backgroundDecoration and maskQuad
+    a_hs.findproperty(MN_BG_DECO).getproperty(MN_BG_DECO).setlocal(2)
+    emit_extend_along_local_x(a_hs, 2, 4.0, "hs_deco")
+    a_hs.findproperty(MN_MASK_QUAD).getproperty(MN_MASK_QUAD).setlocal(2)
+    emit_extend_along_local_x(a_hs, 2, 4.0, "hs_mask")
+    # Walk separatorBorder to find rotated (-15 deg) descendant(s) without flattening wrappers
+    a_hs.findproperty(MN_SEP_BORDER).getproperty(MN_SEP_BORDER).setlocal(13)
+    a_hs.getlocal(13).pushnull().ifeq("hs_ext_skip")
+    a_hs.emit(b"\x56\x00").coerce(MN_ARRAY).setlocal(8)  # stack = []
+    a_hs.getlocal(8).getlocal(13).callpropvoid(MN_PUSH, 1)
+    a_hs.pushbyte(0).emit(b"\x73").setlocal(7)   # idx = 0
+    a_hs.pushbyte(0).emit(b"\x73").setlocal(10)  # foundRotated = 0
+    a_hs.label("hs_wl_loop")
+    a_hs.emit(b"\x09")  # AVM2 label opcode for backward branch
+    a_hs.getlocal(7).getlocal(8).getproperty(MN_LENGTH).emit(b"\x73").ifge("hs_wl_done")
+    a_hs.getlocal(8).getlocal(7).getproperty(MN_IDX).setlocal(9)
+    a_hs.getlocal(7).pushbyte(1).add().emit(b"\x73").setlocal(7)
+    a_hs.getlocal(9).pushnull().ifeq("hs_wl_loop")
+    a_hs.getlocal(9).getproperty(MN_TRANS_MATRIX).getproperty(MN_MAT_B).convert_d().pushdbl_val(0.01).ifgt("hs_wl_ext")
+    a_hs.getlocal(9).getproperty(MN_TRANS_MATRIX).getproperty(MN_MAT_B).convert_d().pushdbl_val(-0.01).iflt("hs_wl_ext")
+    # Unrotated node: if DisplayObjectContainer, enqueue all children
+    a_hs.getlocal(9).getlex(MN_DISP_CONTAINER).emit(b"\xb3")  # istypelate
+    a_hs.branch(0x12, "hs_wl_loop")  # iffalse
+    a_hs.getlocal(9).getproperty(MN_NUM_CHILDREN).emit(b"\x73").setlocal(12)
+    a_hs.pushbyte(0).emit(b"\x73").setlocal(11)
+    a_hs.label("hs_ch_loop")
+    a_hs.emit(b"\x09")  # AVM2 label opcode for backward branch
+    a_hs.getlocal(11).getlocal(12).ifge("hs_wl_loop")
+    a_hs.getlocal(8).getlocal(9).getlocal(11).callproperty(MN_GET_CHILD_AT, 1).callpropvoid(MN_PUSH, 1)
+    a_hs.getlocal(11).pushbyte(1).add().emit(b"\x73").setlocal(11)
+    a_hs.jump("hs_ch_loop")
+    a_hs.label("hs_wl_ext")
+    a_hs.pushbyte(1).emit(b"\x73").setlocal(10)  # foundRotated = 1
+    a_hs.getlocal(9).setlocal(2)
+    emit_extend_along_local_x(a_hs, 2, 4.0, "hs_sep_r")
+    a_hs.jump("hs_wl_loop")
+    a_hs.label("hs_wl_done")
+    # Fallback: if the -15 deg white line is baked into a bitmap (no rotated node found),
+    # add a crisp full-width -15 deg white Quad centered on separatorBorder.
+    a_hs.getlocal(10).pushbyte(0).ifne("hs_ext_skip")
+    a_hs.getlocal(13).getlocal(13).callproperty(MN_GET_BOUNDS, 1).coerce(MN_RECTANGLE).setlocal(3)
+    a_hs.getlocal(3).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.0).ifeq("hs_ext_skip")
+    a_hs.findpropstrict(MN_QUAD).pushdbl_val(5200.0).pushdbl_val(16.0).pushint_val(0xFFFFFF)
+    a_hs.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(2)
+    a_hs.getlocal(2).pushdbl_val(2600.0).setproperty(MN_PIVOT_X)
+    a_hs.getlocal(2).pushdbl_val(8.0).setproperty(MN_PIVOT_Y)
+    a_hs.getlocal(2).getlocal(3).getproperty(MN_X).convert_d().getlocal(3).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply().add().convert_d().setproperty(MN_X)
+    a_hs.getlocal(2).getlocal(3).getproperty(MN_Y).convert_d().getlocal(3).getproperty(MN_HEIGHT).convert_d().pushdbl_val(0.5).multiply().add().convert_d().setproperty(MN_Y)
+    a_hs.getlocal(2).pushdbl_val(-0.2617993877991494).setproperty(MN_ROTATION)
+    a_hs.getlocal(13).getlocal(2).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    a_hs.label("hs_ext_skip")
+    rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a_hs.build())
+    parse_instructions(rec["code"])
+    rec["lc"] = max(rec["lc"], 14)
+    rec["ms"] = max(rec["ms"], 12)
 
     new_abc = ctx.rebuild()
     new_tag_body = abc_prefix + new_abc

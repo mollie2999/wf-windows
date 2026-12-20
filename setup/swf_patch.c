@@ -499,6 +499,10 @@ typedef struct {
     size_t orig_dbl_count;
 
     size_t strs_start, strs_end;
+    size_t orig_str_count;
+    const char **extra_strs;
+    size_t extra_str_count;
+    size_t extra_str_cap;
     size_t bodies_start;
 
     abc_body_t *bodies;
@@ -508,6 +512,7 @@ typedef struct {
 static void abc_free(abc_ctx_t *ctx) {
     free(ctx->ints);
     free(ctx->dbls);
+    free(ctx->extra_strs);
     if (ctx->bodies) {
         for (size_t i = 0; i < ctx->body_count; i++) {
             if (ctx->bodies[i].code_owned) free(ctx->bodies[i].code);
@@ -560,6 +565,7 @@ static int abc_parse(abc_ctx_t *ctx, const uint8_t *abc, size_t len, char *err, 
     /* strings */
     ctx->strs_start = r.p;
     n = r_u30(&r);
+    ctx->orig_str_count = (n > 0) ? (size_t)n : 1;
     for (uint32_t i = 1; i < n && !r.err; i++) {
         uint32_t sl = r_u30(&r);
         r_skip(&r, sl);
@@ -715,6 +721,24 @@ static uint32_t abc_dbl_idx(abc_ctx_t *ctx, double v, int *ok) {
     return idx;
 }
 
+static uint32_t abc_add_str(abc_ctx_t *ctx, const char *s) {
+    for (size_t i = 0; i < ctx->extra_str_count; i++) {
+        if (strcmp(ctx->extra_strs[i], s) == 0) {
+            return (uint32_t)(ctx->orig_str_count + i);
+        }
+    }
+    if (ctx->extra_str_count == ctx->extra_str_cap) {
+        size_t nc = ctx->extra_str_cap ? ctx->extra_str_cap * 2 : 8;
+        const char **p = (const char **)realloc(ctx->extra_strs, nc * sizeof(const char *));
+        if (!p) return 0;
+        ctx->extra_strs = p;
+        ctx->extra_str_cap = nc;
+    }
+    uint32_t idx = (uint32_t)(ctx->orig_str_count + ctx->extra_str_count);
+    ctx->extra_strs[ctx->extra_str_count++] = s;
+    return idx;
+}
+
 static int abc_rebuild(const abc_ctx_t *ctx, buf_t *out) {
     if (!buf_append(out, ctx->orig, ctx->ints_start)) return 0;
     if (!buf_append_u30(out, (uint32_t)ctx->int_count)) return 0;
@@ -728,7 +752,22 @@ static int abc_rebuild(const abc_ctx_t *ctx, buf_t *out) {
         memcpy(db, &ctx->dbls[i], 8);
         if (!buf_append(out, db, 8)) return 0;
     }
-    if (!buf_append(out, ctx->orig + ctx->strs_start, ctx->bodies_start - ctx->strs_start)) return 0;
+    if (ctx->extra_str_count > 0) {
+        rdr_t sr = { ctx->orig + ctx->strs_start, ctx->strs_end - ctx->strs_start, 0, 0 };
+        r_u30(&sr);
+        uint32_t total_sc = (uint32_t)(ctx->orig_str_count + ctx->extra_str_count);
+        if (!buf_append_u30(out, total_sc)) return 0;
+        if (!buf_append(out, ctx->orig + ctx->strs_start + sr.p,
+                        (ctx->strs_end - ctx->strs_start) - sr.p)) return 0;
+        for (size_t i = 0; i < ctx->extra_str_count; i++) {
+            size_t sl = strlen(ctx->extra_strs[i]);
+            if (!buf_append_u30(out, (uint32_t)sl)) return 0;
+            if (!buf_append(out, (const uint8_t *)ctx->extra_strs[i], sl)) return 0;
+        }
+        if (!buf_append(out, ctx->orig + ctx->strs_end, ctx->bodies_start - ctx->strs_end)) return 0;
+    } else {
+        if (!buf_append(out, ctx->orig + ctx->strs_start, ctx->bodies_start - ctx->strs_start)) return 0;
+    }
     if (!buf_append_u30(out, (uint32_t)ctx->body_count)) return 0;
     for (size_t i = 0; i < ctx->body_count; i++) {
         const abc_body_t *b = &ctx->bodies[i];
@@ -950,10 +989,180 @@ static int asm_finish(asm_t *a) {
 #define MN_REGION           31905
 #define MN_LAYOUT           27909
 #define MN_KEY_VISUAL       60833
+#define MN_SHAPE            49483
+#define MN_GRAPHICS         5018
+#define MN_BEGIN_FILL       49693
+#define MN_DRAW_RECT        49694
+#define MN_DRAW_CIRCLE      46925
+#define MN_END_FILL         49695
+#define MN_BITMAP_DATA      7811
+#define MN_DRAW             6539
+#define MN_TEXTURE_CLS      7810
+#define MN_FROM_BITMAP_DATA 7812
+#define MN_SCALE9_GRID      30299
+#define MN_RECTANGLE        2988
+#define MN_TOUCHABLE        4871
+#define MN_ALPHA            4860
+#define MN_GET_BOUNDS       5074
+#define MN_TRANS_MATRIX     4877
+#define MN_TRANSFORM_PT     50942
+#define MN_POINT            2984
+#define MN_MAT_B            281
+#define MN_MASK_QUAD        29900
+#define MN_SEP_BORDER       57202
+#define MN_BG_DECO          57203
+#define MN_SPRITE           6532
+#define MN_PARENT_LAYER     28832
+#define MN_MASK             28816
+#define MN_OFFSET_Y         6524
+#define MN_DISP_CONTAINER   4873
+#define MN_ARRAY            6
+#define MN_PUSH             61
+#define MN_LENGTH           32
+#define MN_IDX              14
+#define MN_PIVOT_X          4856
+#define MN_PIVOT_Y          4857
+#define MN_ROTATION         6533
+#define MN_LINE_STYLE       46924
+#define MN_MOVE_TO          24914
+#define MN_LINE_TO          46923
+#define MN_MATRIX           2952
+#define MN_TRIG_CLS         3586
+#define MN_COS              5496
+#define MN_SIN              5498
+#define MN_FONT_GETTER_CLS  2524
+#define MN_GET_FONT         8688
+#define MN_FONT             8689
+#define MN_FONT_NAME        8690
+#define MN_TEXT_FORMAT      133
+#define MN_TF_ALIGN         8687
+#define MN_CENTER           4471
+#define MN_TEXT_FIELD       113
+#define MN_TF_AUTOSIZE      147
+#define MN_LEFT             148
+#define MN_EMBED_FONTS      8698
+#define MN_WORD_WRAP        8699
+#define MN_MULTILINE        8700
+#define MN_DEFAULT_TF       143
+#define MN_AUTOSIZE         149
+#define MN_TEXT             155
+#define MN_FONT_PROP        142
+#define MN_ALIGN            171
+#define MN_PEEK             27765
+#define MN_GET_PLAYER_NAME  57166
+#define MN_GET_RANK         57165
+#define MN_TO_NEXT_RANK     57163
+#define MN_STD              18
+#define MN_STRING           19
+#define MN_STR_CLS          11
+#define MN_MANAGER          41699
+#define MN_GET_MAX_RECT     61364
+#define MN_OPEN_QUAD        61394
 
 #define LAYER_BG            0
 #define LAYER_TPL_BG        1
 #define LAYER_LOCAL         2
+
+static void emit_extend_along_local_x(asm_t *a, uint32_t obj_reg, double scale_factor,
+                                      const char *done_lbl) {
+    /* Locals: 3=bounds(Rect), 4=center(Point), 5=p0(Point), 6=p1(Point) */
+    a_getlocal(a, obj_reg); a_u8(a, 0x20); a_br(a, 0x13, done_lbl); /* pushnull; ifeq */
+    a_getlocal(a, obj_reg); a_getlocal(a, obj_reg);
+    a_callprop(a, MN_GET_BOUNDS, 1); a_coerce(a, MN_RECTANGLE); a_setlocal(a, 3);
+    a_getlocal(a, 3); a_getprop(a, MN_WIDTH); a_convert_d(a); a_pushdbl(a, 0.0); a_br(a, 0x15, done_lbl); /* iflt */
+    a_getlocal(a, 3); a_getprop(a, MN_WIDTH); a_convert_d(a); a_pushdbl(a, 0.0); a_br(a, 0x13, done_lbl); /* ifeq */
+    a_findpropstrict(a, MN_POINT);
+    a_getlocal(a, 3); a_getprop(a, MN_X); a_convert_d(a);
+    a_getlocal(a, 3); a_getprop(a, MN_WIDTH); a_convert_d(a); a_pushdbl(a, 0.5); a_mul(a); a_add(a); a_convert_d(a);
+    a_getlocal(a, 3); a_getprop(a, MN_Y); a_convert_d(a);
+    a_getlocal(a, 3); a_getprop(a, MN_HEIGHT); a_convert_d(a); a_pushdbl(a, 0.5); a_mul(a); a_add(a); a_convert_d(a);
+    a_constructprop(a, MN_POINT, 2); a_coerce(a, MN_POINT); a_setlocal(a, 4);
+    a_getlocal(a, obj_reg); a_getprop(a, MN_TRANS_MATRIX); a_getlocal(a, 4);
+    a_callprop(a, MN_TRANSFORM_PT, 1); a_coerce(a, MN_POINT); a_setlocal(a, 5);
+    a_getlocal(a, obj_reg); a_getlocal(a, obj_reg); a_getprop(a, MN_SCALEX); a_convert_d(a);
+    a_pushdbl(a, scale_factor); a_mul(a); a_convert_d(a); a_setprop(a, MN_SCALEX);
+    a_getlocal(a, obj_reg); a_getprop(a, MN_TRANS_MATRIX); a_getlocal(a, 4);
+    a_callprop(a, MN_TRANSFORM_PT, 1); a_coerce(a, MN_POINT); a_setlocal(a, 6);
+    a_getlocal(a, obj_reg); a_getlocal(a, obj_reg); a_getprop(a, MN_X); a_convert_d(a);
+    a_getlocal(a, 5); a_getprop(a, MN_X); a_convert_d(a);
+    a_getlocal(a, 6); a_getprop(a, MN_X); a_convert_d(a);
+    a_sub(a); a_add(a); a_convert_d(a); a_setprop(a, MN_X);
+    a_getlocal(a, obj_reg); a_getlocal(a, obj_reg); a_getprop(a, MN_Y); a_convert_d(a);
+    a_getlocal(a, 5); a_getprop(a, MN_Y); a_convert_d(a);
+    a_getlocal(a, 6); a_getprop(a, MN_Y); a_convert_d(a);
+    a_sub(a); a_add(a); a_convert_d(a); a_setprop(a, MN_Y);
+    a_label(a, done_lbl);
+}
+
+static void a_pushstr(asm_t *a, const char *s) {
+    uint32_t idx = abc_add_str(a->ctx, s);
+    a_u8(a, 0x2C);
+    a_u30(a, idx);
+}
+
+static void emit_rank_text_begin(asm_t *a, int32_t size_px, int32_t color_rgb) {
+    a_findpropstrict(a, MN_TEXT_FORMAT); a_constructprop(a, MN_TEXT_FORMAT, 0);
+    a_coerce(a, MN_TEXT_FORMAT); a_setlocal(a, 17);
+    a_getlocal(a, 17); a_getlocal(a, 16); a_setprop(a, MN_FONT_PROP);
+    a_getlocal(a, 17); a_pushint(a, size_px); a_setprop(a, MN_SIZE);
+    a_getlocal(a, 17); a_pushint(a, color_rgb); a_setprop(a, MN_COLOR);
+    a_getlocal(a, 17); a_getlex(a, MN_TF_ALIGN); a_getprop(a, MN_CENTER); a_setprop(a, MN_ALIGN);
+    a_findpropstrict(a, MN_TEXT_FIELD); a_constructprop(a, MN_TEXT_FIELD, 0);
+    a_coerce(a, MN_TEXT_FIELD); a_setlocal(a, 18);
+    a_getlocal(a, 18); a_pushtrue(a); a_setprop(a, MN_EMBED_FONTS);
+    a_getlocal(a, 18); a_pushfalse(a); a_setprop(a, MN_WORD_WRAP);
+    a_getlocal(a, 18); a_pushfalse(a); a_setprop(a, MN_MULTILINE);
+    a_getlocal(a, 18); a_getlocal(a, 17); a_setprop(a, MN_DEFAULT_TF);
+    a_getlocal(a, 18); a_getlex(a, MN_TF_AUTOSIZE); a_getprop(a, MN_LEFT); a_setprop(a, MN_AUTOSIZE);
+    a_getlocal(a, 18);
+}
+
+static void emit_rank_text_end(asm_t *a, double y_pos) {
+    a_setprop(a, MN_TEXT);
+    a_findpropstrict(a, MN_MATRIX);
+    a_pushdbl(a, 1.0); a_pushdbl(a, 0.0); a_pushdbl(a, 0.0); a_pushdbl(a, 1.0);
+    a_pushdbl(a, 360.0);
+    a_getlocal(a, 18); a_getprop(a, MN_WIDTH); a_convert_d(a);
+    a_pushdbl(a, 0.5); a_mul(a); a_sub(a); a_convert_d(a);
+    a_pushdbl(a, y_pos);
+    a_constructprop(a, MN_MATRIX, 6); a_coerce(a, MN_MATRIX); a_setlocal(a, 13);
+    a_getlocal(a, 14); a_getlocal(a, 18); a_getlocal(a, 13); a_callpropvoid(a, MN_DRAW, 2);
+}
+
+static void emit_safe_area_width(asm_t *a) {
+    a_findproperty(a, MN_SAFE_AREA);
+    a_getprop(a, MN_SAFE_AREA);
+    a_getprop(a, MN_WIDTH);
+    a_convert_d(a);
+}
+
+static void emit_pill_layer(asm_t *a, uint32_t tex_reg, uint32_t grid_reg, uint32_t tmp_reg,
+                            double x_val, double w_extra, double h_extra,
+                            int has_tint, int32_t tint_rgb, int has_alpha, double alpha_val) {
+    a_findpropstrict(a, MN_IMAGE);
+    a_getlocal(a, tex_reg);
+    a_constructprop(a, MN_IMAGE, 1);
+    a_coerce(a, MN_IMAGE);
+    a_setlocal(a, tmp_reg);
+    a_getlocal(a, tmp_reg); a_getlocal(a, grid_reg); a_setprop(a, MN_SCALE9_GRID);
+    if (has_tint) {
+        a_getlocal(a, tmp_reg); a_pushint(a, tint_rgb); a_setprop(a, MN_COLOR);
+    }
+    if (has_alpha) {
+        a_getlocal(a, tmp_reg); a_pushdbl(a, alpha_val); a_setprop(a, MN_ALPHA);
+    }
+    a_getlocal(a, tmp_reg); a_getlocal(a, 14);
+    if (w_extra != 0.0) { a_pushdbl(a, w_extra); a_add(a); a_convert_d(a); }
+    a_setprop(a, MN_WIDTH);
+    a_getlocal(a, tmp_reg); a_getlocal(a, 15);
+    if (h_extra != 0.0) { a_pushdbl(a, h_extra); a_add(a); a_convert_d(a); }
+    a_setprop(a, MN_HEIGHT);
+    a_getlocal(a, tmp_reg); a_pushdbl(a, x_val); a_setprop(a, MN_X);
+    a_getlocal(a, tmp_reg); a_pushdbl(a, 0.0); a_setprop(a, MN_Y);
+    a_getlocal(a, tmp_reg); a_pushfalse(a); a_setprop(a, MN_TOUCHABLE);
+    a_findproperty(a, MN_HEADER_MENU); a_getprop(a, MN_HEADER_MENU);
+    a_getlocal(a, tmp_reg); a_pushbyte(a, 0); a_callpropvoid(a, MN_ADD_CHILD_AT, 2);
+}
 
 static void emit_maxrect_prop(asm_t *a, uint32_t prop) {
     a_findproperty(a, MN_MAX_RECT);
@@ -1823,7 +2032,7 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
     /* 22. Widescreen UI scaling (applied when maxRect.width > 1200) */
     const double ui_scale = 1.45;
 
-    /* 23. HomeRankPointGaugeView.run (#72312): scale rank circle + name 1.45x */
+    /* 23. HomeRankPointGaugeView.run (#72312): full-circle rank badge + progress ring */
     b = abc_find_body(&ctx, 72312);
     if (!b || b->ec != 0 || b->code_len == 0 || b->code[b->code_len - 1] != 0x47) {
         set_err(err, err_cap, "HomeRankPointGaugeView.run signature mismatch");
@@ -1832,10 +2041,255 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
     {
         asm_free(&a); asm_init(&a, &ctx);
         emit_if_widescreen(&a, "hrpg_skip");
-        a_findproperty(&a, MN_LAYOUT); a_getprop(&a, MN_LAYOUT); a_pushdbl(&a, ui_scale); a_initprop(&a, MN_SCALE);
+        a_findproperty(&a, MN_LAYOUT); a_getprop(&a, MN_LAYOUT);
+        a_getprop(&a, MN_NUM_CHILDREN); a_u8(&a, 0x73); a_setlocal(&a, 11);
+        a_pushbyte(&a, 0); a_u8(&a, 0x73); a_setlocal(&a, 10);
+        a_label(&a, "hrpg_hide_loop");
+        a_u8(&a, 0x09);
+        a_getlocal(&a, 10); a_getlocal(&a, 11); a_br(&a, 0x18, "hrpg_hide_done");
+        a_findproperty(&a, MN_LAYOUT); a_getprop(&a, MN_LAYOUT);
+        a_getlocal(&a, 10); a_callprop(&a, MN_GET_CHILD_AT, 1);
+        a_pushfalse(&a); a_setprop(&a, MN_VISIBLE);
+        a_getlocal(&a, 10); a_pushbyte(&a, 1); a_add(&a); a_u8(&a, 0x73); a_setlocal(&a, 10);
+        a_br(&a, 0x10, "hrpg_hide_loop");
+        a_label(&a, "hrpg_hide_done");
+        a_getlocal(&a, 9); a_convert_d(&a); a_setlocal(&a, 9);
+        a_getlocal(&a, 9); a_pushdbl(&a, 0.0); a_br(&a, 0x18, "hrpg_r_lo");
+        a_pushdbl(&a, 0.0); a_setlocal(&a, 9);
+        a_label(&a, "hrpg_r_lo");
+        a_getlocal(&a, 9); a_pushdbl(&a, 1.0); a_br(&a, 0x15, "hrpg_r_hi");
+        a_pushdbl(&a, 1.0); a_setlocal(&a, 9);
+        a_label(&a, "hrpg_r_hi");
+        /* layout local x=0 is the left edge of the screen; do NOT add maxRect.x! */
+        emit_maxrect_prop(&a, MN_WIDTH); a_convert_d(&a); a_pushdbl(&a, 0.5); a_mul(&a); a_convert_d(&a); a_setlocal(&a, 15);
+        a_getlocal(&a, 15); a_pushdbl(&a, 1080.0); a_br(&a, 0x18, "hrpg_iw_ok");
+        a_pushdbl(&a, 1080.0); a_setlocal(&a, 15);
+        a_label(&a, "hrpg_iw_ok");
+        emit_maxrect_prop(&a, MN_WIDTH); a_convert_d(&a); a_getlocal(&a, 15); a_sub(&a); a_convert_d(&a);
+        a_pushdbl(&a, 0.25); a_mul(&a); a_convert_d(&a);
+        a_pushdbl(&a, 230.0); a_sub(&a); a_convert_d(&a); a_setlocal(&a, 15);
+        a_getlocal(&a, 15); a_pushdbl(&a, 24.0); a_br(&a, 0x18, "hrpg_bx_ok");
+        a_pushdbl(&a, 24.0); a_setlocal(&a, 15);
+        a_label(&a, "hrpg_bx_ok");
+        /* Canvas 760x400 at (0, 148); white circular rank gauge at (360, 200)
+         * blended into -2.2 deg speed-bar extensions matching the Home banner lines. */
+        {
+            static const struct { double x, y, w, h; int32_t col; double alp; } sbars[11] = {
+                { -30.0, 114.0, 390.0, 172.0, 0xFFFFFF, 0.99 },
+                { -30.0,  78.0, 390.0,  26.0, 0xFFFFFF, 0.96 },
+                { -30.0, 296.0, 390.0,  26.0, 0xFFFFFF, 0.96 },
+                { -30.0,  85.0, 255.0,   7.0, 0x00FCFF, 0.95 },
+                { -30.0,  96.0, 185.0,   4.0, 0xFFFC00, 0.95 },
+                { -30.0, 302.0, 235.0,   6.0, 0xFFFC00, 0.95 },
+                { -30.0, 312.0, 165.0,   4.0, 0x00FCFF, 0.95 },
+                { 360.0,  96.0, 295.0,  14.0, 0x00FCFF, 0.92 },
+                { 360.0, 114.0, 325.0,   5.0, 0xFFFFFF, 0.95 },
+                { 360.0, 276.0, 265.0,  12.0, 0xFFFC00, 0.92 },
+                { 360.0, 292.0, 215.0,   5.0, 0xFFFFFF, 0.90 },
+            };
+            const double rot_cos = 0.9992629086578914;
+            const double rot_sin = -0.038387802497302685;
+            const double rot_tx = -7.412207616301437;
+            const double rot_ty = 13.967027167450685;
+            /* Layer 1: Soft outer drop shadow matching entire bar+circle silhouette */
+            a_findpropstrict(&a, MN_SHAPE); a_constructprop(&a, MN_SHAPE, 0);
+            a_coerce(&a, MN_SHAPE); a_setlocal(&a, 12);
+            a_getlocal(&a, 12); a_getprop(&a, MN_GRAPHICS); a_setlocal(&a, 13);
+            for (int k = 0; k < 11; k++) {
+                if (sbars[k].col == 0xFFFFFF && sbars[k].h >= 12.0) {
+                    a_getlocal(&a, 13); a_pushint(&a, 0xFFFFFF); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+                    a_getlocal(&a, 13); a_pushdbl(&a, sbars[k].x); a_pushdbl(&a, sbars[k].y); a_pushdbl(&a, sbars[k].w); a_pushdbl(&a, sbars[k].h); a_callpropvoid(&a, MN_DRAW_RECT, 4);
+                    a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
+                }
+            }
+            a_getlocal(&a, 13); a_pushint(&a, 0xFFFFFF); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+            a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 200.0); a_pushdbl(&a, 184.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
+            a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
+            a_findpropstrict(&a, MN_MATRIX);
+            a_pushdbl(&a, rot_cos); a_pushdbl(&a, rot_sin); a_pushdbl(&a, -rot_sin); a_pushdbl(&a, rot_cos);
+            a_pushdbl(&a, rot_tx); a_pushdbl(&a, rot_ty);
+            a_constructprop(&a, MN_MATRIX, 6); a_coerce(&a, MN_MATRIX); a_setlocal(&a, 13);
+            a_findpropstrict(&a, MN_BITMAP_DATA);
+            a_pushint(&a, 760); a_pushint(&a, 400); a_pushtrue(&a); a_pushint(&a, 0);
+            a_constructprop(&a, MN_BITMAP_DATA, 4); a_coerce(&a, MN_BITMAP_DATA); a_setlocal(&a, 14);
+            a_getlocal(&a, 14); a_getlocal(&a, 12); a_getlocal(&a, 13); a_callpropvoid(&a, MN_DRAW, 2);
+            a_getlex(&a, MN_TEXTURE_CLS); a_getlocal(&a, 14);
+            a_callprop(&a, MN_FROM_BITMAP_DATA, 1); a_coerce(&a, MN_TEXTURE_CLS); a_setlocal(&a, 19);
+            a_findpropstrict(&a, MN_IMAGE); a_getlocal(&a, 19);
+            a_constructprop(&a, MN_IMAGE, 1); a_coerce(&a, MN_IMAGE); a_setlocal(&a, 19);
+            a_getlocal(&a, 19); a_pushint(&a, 0x0B1926); a_setprop(&a, MN_COLOR);
+            a_getlocal(&a, 19); a_pushdbl(&a, 0.20); a_setprop(&a, MN_ALPHA);
+            a_getlocal(&a, 19); a_pushdbl(&a, 0.0); a_setprop(&a, MN_X);
+            a_getlocal(&a, 19); a_pushdbl(&a, 155.0); a_setprop(&a, MN_Y);
+            a_getlocal(&a, 19); a_pushfalse(&a); a_setprop(&a, MN_TOUCHABLE);
+            a_findproperty(&a, MN_LAYOUT); a_getprop(&a, MN_LAYOUT); a_getlocal(&a, 19); a_callpropvoid(&a, MN_ADD_CHILD, 1);
+            /* Layer 2: Blended -2.2 deg speed-bar backing shape */
+            a_findpropstrict(&a, MN_SHAPE); a_constructprop(&a, MN_SHAPE, 0);
+            a_coerce(&a, MN_SHAPE); a_setlocal(&a, 12);
+            a_getlocal(&a, 12); a_getprop(&a, MN_GRAPHICS); a_setlocal(&a, 13);
+            for (int k = 0; k < 11; k++) {
+                a_getlocal(&a, 13); a_pushint(&a, sbars[k].col); a_pushdbl(&a, sbars[k].alp); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+                a_getlocal(&a, 13); a_pushdbl(&a, sbars[k].x); a_pushdbl(&a, sbars[k].y); a_pushdbl(&a, sbars[k].w); a_pushdbl(&a, sbars[k].h); a_callpropvoid(&a, MN_DRAW_RECT, 4);
+                a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
+            }
+            a_findpropstrict(&a, MN_MATRIX);
+            a_pushdbl(&a, rot_cos); a_pushdbl(&a, rot_sin); a_pushdbl(&a, -rot_sin); a_pushdbl(&a, rot_cos);
+            a_pushdbl(&a, rot_tx); a_pushdbl(&a, rot_ty);
+            a_constructprop(&a, MN_MATRIX, 6); a_coerce(&a, MN_MATRIX); a_setlocal(&a, 13);
+            a_findpropstrict(&a, MN_BITMAP_DATA);
+            a_pushint(&a, 760); a_pushint(&a, 400); a_pushtrue(&a); a_pushint(&a, 0);
+            a_constructprop(&a, MN_BITMAP_DATA, 4); a_coerce(&a, MN_BITMAP_DATA); a_setlocal(&a, 14);
+            a_getlocal(&a, 14); a_getlocal(&a, 12); a_getlocal(&a, 13); a_callpropvoid(&a, MN_DRAW, 2);
+        }
+        /* Layer 3: Clean light circular rank medallion centered at (360, 200) */
+        a_findpropstrict(&a, MN_SHAPE); a_constructprop(&a, MN_SHAPE, 0);
+        a_coerce(&a, MN_SHAPE); a_setlocal(&a, 12);
+        a_getlocal(&a, 12); a_getprop(&a, MN_GRAPHICS); a_setlocal(&a, 13);
+        a_getlocal(&a, 13); a_pushdbl(&a, 5.0); a_pushint(&a, 0x2BC4B6); a_pushdbl(&a, 0.22); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 200.0); a_pushdbl(&a, 191.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
+        a_getlocal(&a, 13); a_pushint(&a, 0xFFFFFF); a_pushdbl(&a, 0.99); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+        a_getlocal(&a, 13); a_pushdbl(&a, 2.0); a_pushint(&a, 0x000000); a_pushdbl(&a, 0.08); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 200.0); a_pushdbl(&a, 184.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
+        a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
+        a_getlocal(&a, 13); a_pushint(&a, 0xF3F7FA); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+        a_getlocal(&a, 13); a_pushdbl(&a, 1.5); a_pushint(&a, 0xDCE4EC); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 200.0); a_pushdbl(&a, 136.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
+        a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
+        {
+            static const struct { double x0, y0, x1, y1, lw; int32_t col; double alp; } ticks[12] = {
+                { 360.0, 34.0, 360.0, 25.5, 2.6, 0x24C2B3, 0.72 },
+                { 444.25, 54.074719462322065, 446.5, 50.17760514529209, 1.6, 0xC8D3DF, 0.85 },
+                { 505.9252805376779, 115.75, 509.8223948547079, 113.5, 1.6, 0xC8D3DF, 0.85 },
+                { 526.0, 200.0, 534.5, 200.0, 2.6, 0x24C2B3, 0.72 },
+                { 505.92528053767796, 284.25, 509.8223948547079, 286.5, 1.6, 0xC8D3DF, 0.85 },
+                { 444.25000000000006, 345.92528053767785, 446.50000000000006, 349.82239485470785, 1.6, 0xC8D3DF, 0.85 },
+                { 360.0, 366.0, 360.0, 374.5, 2.6, 0x24C2B3, 0.72 },
+                { 275.75000000000006, 345.92528053767796, 273.50000000000006, 349.8223948547079, 1.6, 0xC8D3DF, 0.85 },
+                { 214.07471946232212, 284.25000000000006, 210.17760514529215, 286.50000000000006, 1.6, 0xC8D3DF, 0.85 },
+                { 194.0, 200.00000000000003, 185.5, 200.00000000000003, 2.6, 0x24C2B3, 0.72 },
+                { 214.07471946232201, 115.7500000000001, 210.17760514529203, 113.5000000000001, 1.6, 0xC8D3DF, 0.85 },
+                { 275.74999999999994, 54.07471946232212, 273.49999999999994, 50.17760514529215, 1.6, 0xC8D3DF, 0.85 },
+            };
+            for (int k = 0; k < 12; k++) {
+                a_getlocal(&a, 13); a_pushdbl(&a, ticks[k].lw); a_pushint(&a, ticks[k].col); a_pushdbl(&a, ticks[k].alp); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+                a_getlocal(&a, 13); a_pushdbl(&a, ticks[k].x0); a_pushdbl(&a, ticks[k].y0); a_callpropvoid(&a, MN_MOVE_TO, 2);
+                a_getlocal(&a, 13); a_pushdbl(&a, ticks[k].x1); a_pushdbl(&a, ticks[k].y1); a_callpropvoid(&a, MN_LINE_TO, 2);
+            }
+        }
+        a_getlocal(&a, 13); a_pushdbl(&a, 0.0); a_pushint(&a, 0); a_pushdbl(&a, 0.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        {
+            static const struct { double x, y, w, h; int32_t col; double alp; } bars[3] = {
+                { 310.0, 130.0, 18.0, 2.5, 0x24C2B3, 0.65 },
+                { 392.0, 130.0, 18.0, 2.5, 0x24C2B3, 0.65 },
+                { 308.0, 236.0, 104.0, 1.5, 0xD5DFE8, 1.0 },
+            };
+            for (int k = 0; k < 3; k++) {
+                a_getlocal(&a, 13); a_pushint(&a, bars[k].col); a_pushdbl(&a, bars[k].alp); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+                a_getlocal(&a, 13); a_pushdbl(&a, bars[k].x); a_pushdbl(&a, bars[k].y); a_pushdbl(&a, bars[k].w); a_pushdbl(&a, bars[k].h); a_callpropvoid(&a, MN_DRAW_RECT, 4);
+                a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
+            }
+        }
+        a_getlocal(&a, 13); a_pushdbl(&a, 18.0); a_pushint(&a, 0x262E38); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 200.0); a_pushdbl(&a, 148.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
+        a_getlocal(&a, 9); a_pushdbl(&a, 0.005); a_br(&a, 0x15, "hrpg_arc_done");
+        a_getlocal(&a, 13); a_pushdbl(&a, 18.0); a_pushint(&a, 0x24C2B3); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 52.0); a_callpropvoid(&a, MN_MOVE_TO, 2);
+        a_pushint(&a, 96); a_setlocal(&a, 11);
+        a_pushbyte(&a, 1); a_u8(&a, 0x73); a_setlocal(&a, 10);
+        a_label(&a, "hrpg_arc_loop");
+        a_u8(&a, 0x09);
+        a_getlocal(&a, 10); a_getlocal(&a, 11); a_br(&a, 0x17, "hrpg_arc_s1_done");
+        a_pushdbl(&a, -1.5707963267948966);
+        a_getlocal(&a, 9); a_pushdbl(&a, 6.283185307179586); a_mul(&a);
+        a_getlocal(&a, 10); a_convert_d(&a); a_pushdbl(&a, 96.0); a_div(&a); a_mul(&a);
+        a_add(&a); a_convert_d(&a); a_setlocal(&a, 19);
+        a_getlocal(&a, 13);
+        a_pushdbl(&a, 360.0); a_pushdbl(&a, 148.0);
+        a_getlex(&a, MN_TRIG_CLS); a_getlocal(&a, 19); a_callprop(&a, MN_COS, 1); a_convert_d(&a);
+        a_mul(&a); a_add(&a); a_convert_d(&a);
+        a_pushdbl(&a, 200.0); a_pushdbl(&a, 148.0);
+        a_getlex(&a, MN_TRIG_CLS); a_getlocal(&a, 19); a_callprop(&a, MN_SIN, 1); a_convert_d(&a);
+        a_mul(&a); a_add(&a); a_convert_d(&a);
+        a_callpropvoid(&a, MN_LINE_TO, 2);
+        a_getlocal(&a, 10); a_pushbyte(&a, 1); a_add(&a); a_u8(&a, 0x73); a_setlocal(&a, 10);
+        a_br(&a, 0x10, "hrpg_arc_loop");
+        a_label(&a, "hrpg_arc_s1_done");
+        a_getlocal(&a, 13); a_pushdbl(&a, 6.0); a_pushint(&a, 0x7CF5EA); a_pushdbl(&a, 0.58); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 52.0); a_callpropvoid(&a, MN_MOVE_TO, 2);
+        a_pushbyte(&a, 1); a_u8(&a, 0x73); a_setlocal(&a, 10);
+        a_label(&a, "hrpg_sheen_loop");
+        a_u8(&a, 0x09);
+        a_getlocal(&a, 10); a_getlocal(&a, 11); a_br(&a, 0x17, "hrpg_sheen_done");
+        a_pushdbl(&a, -1.5707963267948966);
+        a_getlocal(&a, 9); a_pushdbl(&a, 6.283185307179586); a_mul(&a);
+        a_getlocal(&a, 10); a_convert_d(&a); a_pushdbl(&a, 96.0); a_div(&a); a_mul(&a);
+        a_add(&a); a_convert_d(&a); a_setlocal(&a, 19);
+        a_getlocal(&a, 13);
+        a_pushdbl(&a, 360.0); a_pushdbl(&a, 148.0);
+        a_getlex(&a, MN_TRIG_CLS); a_getlocal(&a, 19); a_callprop(&a, MN_COS, 1); a_convert_d(&a);
+        a_mul(&a); a_add(&a); a_convert_d(&a);
+        a_pushdbl(&a, 200.0); a_pushdbl(&a, 148.0);
+        a_getlex(&a, MN_TRIG_CLS); a_getlocal(&a, 19); a_callprop(&a, MN_SIN, 1); a_convert_d(&a);
+        a_mul(&a); a_add(&a); a_convert_d(&a);
+        a_callpropvoid(&a, MN_LINE_TO, 2);
+        a_getlocal(&a, 10); a_pushbyte(&a, 1); a_add(&a); a_u8(&a, 0x73); a_setlocal(&a, 10);
+        a_br(&a, 0x10, "hrpg_sheen_loop");
+        a_label(&a, "hrpg_sheen_done");
+        a_getlocal(&a, 13); a_pushdbl(&a, 0.0); a_pushint(&a, 0); a_pushdbl(&a, 0.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 13); a_pushint(&a, 0x24C2B3); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+        a_getlocal(&a, 13);
+        a_pushdbl(&a, 360.0); a_pushdbl(&a, 148.0);
+        a_getlex(&a, MN_TRIG_CLS); a_getlocal(&a, 19); a_callprop(&a, MN_COS, 1); a_convert_d(&a);
+        a_mul(&a); a_add(&a); a_convert_d(&a);
+        a_pushdbl(&a, 200.0); a_pushdbl(&a, 148.0);
+        a_getlex(&a, MN_TRIG_CLS); a_getlocal(&a, 19); a_callprop(&a, MN_SIN, 1); a_convert_d(&a);
+        a_mul(&a); a_add(&a); a_convert_d(&a);
+        a_pushdbl(&a, 10.5); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
+        a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
+        a_getlocal(&a, 13); a_pushint(&a, 0xFFFFFF); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+        a_getlocal(&a, 13);
+        a_pushdbl(&a, 360.0); a_pushdbl(&a, 148.0);
+        a_getlex(&a, MN_TRIG_CLS); a_getlocal(&a, 19); a_callprop(&a, MN_COS, 1); a_convert_d(&a);
+        a_mul(&a); a_add(&a); a_convert_d(&a);
+        a_pushdbl(&a, 200.0); a_pushdbl(&a, 148.0);
+        a_getlex(&a, MN_TRIG_CLS); a_getlocal(&a, 19); a_callprop(&a, MN_SIN, 1); a_convert_d(&a);
+        a_mul(&a); a_add(&a); a_convert_d(&a);
+        a_pushdbl(&a, 5.2); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
+        a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
+        a_label(&a, "hrpg_arc_done");
+        a_getlocal(&a, 14); a_getlocal(&a, 12); a_callpropvoid(&a, MN_DRAW, 1);
+        a_getlex(&a, MN_FONT_GETTER_CLS); a_callprop(&a, MN_GET_FONT, 0);
+        a_coerce(&a, MN_FONT); a_getprop(&a, MN_FONT_NAME); a_setlocal(&a, 16);
+        emit_rank_text_begin(&a, 21, 0x52606D);
+        a_findproperty(&a, MN_PEEK); a_getprop(&a, MN_PEEK);
+        a_callprop(&a, MN_GET_PLAYER_NAME, 0); a_coerce(&a, MN_STR_CLS);
+        emit_rank_text_end(&a, 90.0);
+        emit_rank_text_begin(&a, 15, 0x1CAFA1);
+        a_pushstr(&a, "RANK");
+        emit_rank_text_end(&a, 120.0);
+        emit_rank_text_begin(&a, 92, 0x1B222A);
+        a_getlex(&a, MN_STD); a_findproperty(&a, MN_PEEK); a_getprop(&a, MN_PEEK);
+        a_callprop(&a, MN_GET_RANK, 0); a_u8(&a, 0x73);
+        a_callprop(&a, MN_STRING, 1); a_coerce(&a, MN_STR_CLS);
+        emit_rank_text_end(&a, 132.0);
+        emit_rank_text_begin(&a, 17, 0x64748B);
+        a_pushstr(&a, "NEXT ");
+        a_findproperty(&a, MN_PEEK); a_getprop(&a, MN_PEEK);
+        a_callprop(&a, MN_TO_NEXT_RANK, 0); a_u8(&a, 0x73); a_add(&a);
+        a_pushstr(&a, " RP"); a_add(&a); a_coerce(&a, MN_STR_CLS);
+        emit_rank_text_end(&a, 247.0);
+        a_getlex(&a, MN_TEXTURE_CLS); a_getlocal(&a, 14);
+        a_callprop(&a, MN_FROM_BITMAP_DATA, 1); a_coerce(&a, MN_TEXTURE_CLS); a_setlocal(&a, 19);
+        a_findpropstrict(&a, MN_IMAGE); a_getlocal(&a, 19);
+        a_constructprop(&a, MN_IMAGE, 1); a_coerce(&a, MN_IMAGE); a_setlocal(&a, 19);
+        a_getlocal(&a, 19); a_pushdbl(&a, 0.0); a_setprop(&a, MN_X);
+        a_getlocal(&a, 19); a_pushdbl(&a, 148.0); a_setprop(&a, MN_Y);
+        a_getlocal(&a, 19); a_pushfalse(&a); a_setprop(&a, MN_TOUCHABLE);
+        a_findproperty(&a, MN_LAYOUT); a_getprop(&a, MN_LAYOUT); a_getlocal(&a, 19); a_callpropvoid(&a, MN_ADD_CHILD, 1);
         a_label(&a, "hrpg_skip");
         if (!apply_splice(b, b->code_len - 1, 0, &a, err, err_cap)) goto cleanup;
-        if (b->ms < 10) b->ms = 10;
+        if (b->lc < 20) b->lc = 20;
+        if (b->ms < 12) b->ms = 12;
     }
 
     /* 25. PauseButtonView (#60892): scale in-game pause button 1.5x
@@ -2078,6 +2532,401 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
                 goto cleanup;
             }
         }
+    }
+
+    /* 33. MacBook Dynamic Island top header bar in widescreen (safeArea.width > 1200):
+     *     - HeaderMenu.getHeaderPosition (#37344): center horizontally with
+     *       islandW = max(1080, safeArea.width * 0.5). AttentionButton follows automatically.
+     *     - HeaderMenuView.run (#37365): size stamina_bar / right_align_container /
+     *       notch filler to effectiveW (keeping this.region full width), hide the flat
+     *       full-width background image, and draw a crisp anti-aliased 9-slice white
+     *       rounded-bottom pill with hairline border and soft drop shadow behind header items. */
+    {
+        static const uint8_t pat_hdr_pos[15] = {
+            0xD0, 0x30, 0x5E, 0xC5, 0xD8, 0x01, 0x66, 0xC5,
+            0xD8, 0x01, 0x66, 0xF6, 0x25, 0x75, 0xD6
+        };
+        b = abc_find_body(&ctx, 37344);
+        if (!b || b->code_len < sizeof(pat_hdr_pos) ||
+            memcmp(b->code, pat_hdr_pos, sizeof(pat_hdr_pos)) != 0) {
+            set_err(err, err_cap, "HeaderMenu.getHeaderPosition (#37344) signature mismatch");
+            goto cleanup;
+        }
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_safe_area_width(&a);
+        a_pushdbl(&a, 1200.0); a_br(&a, 0x15, "hdr_pos_skip"); /* iflt */
+        emit_safe_area_width(&a);
+        a_pushdbl(&a, 0.5); a_mul(&a); a_convert_d(&a); a_setlocal(&a, 4);
+        a_getlocal(&a, 4); a_pushdbl(&a, 1080.0); a_br(&a, 0x18, "hdr_pos_wok"); /* ifge */
+        a_pushdbl(&a, 1080.0); a_setlocal(&a, 4);
+        a_label(&a, "hdr_pos_wok");
+        a_getlocal(&a, 2);
+        emit_safe_area_width(&a);
+        a_getlocal(&a, 4); a_sub(&a); a_convert_d(&a);
+        a_pushdbl(&a, 0.5); a_mul(&a); a_convert_d(&a);
+        a_add(&a); a_convert_d(&a); a_setlocal(&a, 2);
+        a_label(&a, "hdr_pos_skip");
+        if (!apply_splice(b, sizeof(pat_hdr_pos), 0, &a, err, err_cap)) goto cleanup;
+        if (b->lc < 5) b->lc = 5;
+        if (b->ms < 6) b->ms = 6;
+    }
+    {
+        static const uint8_t pat_sw[11] = {
+            0x5E, 0xC5, 0xD8, 0x01, 0x66, 0xC5, 0xD8, 0x01, 0x66, 0x92, 0x01
+        };
+        static const uint8_t pat_after_region[8] = {
+            0x4A, 0xAC, 0x17, 0x04, 0x68, 0xA1, 0xF9, 0x01
+        };
+        static const uint8_t pat_after_right_x[3] = { 0x68, 0xF6, 0x25 };
+        static const size_t expected_sw[5] = { 253, 1174, 1543, 1562, 1614 };
+        size_t found_sw[8];
+        size_t n_sw = 0;
+        b = abc_find_body(&ctx, 37365);
+        if (!b || b->code_len < 1630) {
+            set_err(err, err_cap, "HeaderMenuView.run (#37365) missing");
+            goto cleanup;
+        }
+        for (size_t i = 0; i + sizeof(pat_sw) <= b->code_len; i++) {
+            if (memcmp(b->code + i, pat_sw, sizeof(pat_sw)) == 0) {
+                if (n_sw < 8) found_sw[n_sw] = i;
+                n_sw++;
+            }
+        }
+        if (n_sw != 5 || memcmp(found_sw, expected_sw, sizeof(expected_sw)) != 0 ||
+            memcmp(b->code + 265, pat_after_region, sizeof(pat_after_region)) != 0 ||
+            memcmp(b->code + 1573, pat_after_right_x, sizeof(pat_after_right_x)) != 0) {
+            set_err(err, err_cap, "HeaderMenuView.run (#37365) signature mismatch");
+            goto cleanup;
+        }
+
+        asm_t a_l14 = {0}, a_pill = {0}, a_w = {0};
+        asm_init(&a_l14, &ctx);
+        a_getlocal(&a_l14, 14);
+
+        asm_init(&a_pill, &ctx);
+        emit_safe_area_width(&a_pill);
+        a_pushdbl(&a_pill, 1200.0); a_br(&a_pill, 0x15, "hdr_pill_skip"); /* iflt */
+        a_getlocal(&a_pill, 1); a_pushfalse(&a_pill); a_setprop(&a_pill, MN_VISIBLE);
+        a_getlocal(&a_pill, 2); a_convert_d(&a_pill); a_setlocal(&a_pill, 15);
+        a_getlocal(&a_pill, 15); a_pushdbl(&a_pill, 96.0); a_br(&a_pill, 0x18, "hdr_pill_hok"); /* ifge */
+        a_pushdbl(&a_pill, 96.0); a_setlocal(&a_pill, 15);
+        a_label(&a_pill, "hdr_pill_hok");
+        a_findpropstrict(&a_pill, MN_SHAPE); a_constructprop(&a_pill, MN_SHAPE, 0);
+        a_coerce(&a_pill, MN_SHAPE); a_setlocal(&a_pill, 16);
+        a_getlocal(&a_pill, 16); a_getprop(&a_pill, MN_GRAPHICS); a_setlocal(&a_pill, 17);
+        {
+            static const int32_t rects[2][4] = { { 0, 0, 128, 97 }, { 31, 95, 66, 33 } };
+            static const int32_t circs[2][3] = { { 32, 96, 32 }, { 96, 96, 32 } };
+            for (int i = 0; i < 2; i++) {
+                a_getlocal(&a_pill, 17); a_pushint(&a_pill, 0xFFFFFF); a_pushdbl(&a_pill, 1.0);
+                a_callpropvoid(&a_pill, MN_BEGIN_FILL, 2);
+                a_getlocal(&a_pill, 17);
+                a_pushint(&a_pill, rects[i][0]); a_pushint(&a_pill, rects[i][1]);
+                a_pushint(&a_pill, rects[i][2]); a_pushint(&a_pill, rects[i][3]);
+                a_callpropvoid(&a_pill, MN_DRAW_RECT, 4);
+                a_getlocal(&a_pill, 17); a_callpropvoid(&a_pill, MN_END_FILL, 0);
+            }
+            for (int i = 0; i < 2; i++) {
+                a_getlocal(&a_pill, 17); a_pushint(&a_pill, 0xFFFFFF); a_pushdbl(&a_pill, 1.0);
+                a_callpropvoid(&a_pill, MN_BEGIN_FILL, 2);
+                a_getlocal(&a_pill, 17);
+                a_pushint(&a_pill, circs[i][0]); a_pushint(&a_pill, circs[i][1]);
+                a_pushint(&a_pill, circs[i][2]);
+                a_callpropvoid(&a_pill, MN_DRAW_CIRCLE, 3);
+                a_getlocal(&a_pill, 17); a_callpropvoid(&a_pill, MN_END_FILL, 0);
+            }
+        }
+        a_findpropstrict(&a_pill, MN_BITMAP_DATA);
+        a_pushint(&a_pill, 128); a_pushint(&a_pill, 128); a_pushtrue(&a_pill); a_pushint(&a_pill, 0);
+        a_constructprop(&a_pill, MN_BITMAP_DATA, 4);
+        a_coerce(&a_pill, MN_BITMAP_DATA); a_setlocal(&a_pill, 17);
+        a_getlocal(&a_pill, 17); a_getlocal(&a_pill, 16); a_callpropvoid(&a_pill, MN_DRAW, 1);
+        a_getlex(&a_pill, MN_TEXTURE_CLS); a_getlocal(&a_pill, 17);
+        a_callprop(&a_pill, MN_FROM_BITMAP_DATA, 1);
+        a_coerce(&a_pill, MN_TEXTURE_CLS); a_setlocal(&a_pill, 16);
+        a_findpropstrict(&a_pill, MN_RECTANGLE);
+        a_pushdbl(&a_pill, 32.0); a_pushdbl(&a_pill, 16.0);
+        a_pushdbl(&a_pill, 64.0); a_pushdbl(&a_pill, 74.0);
+        a_constructprop(&a_pill, MN_RECTANGLE, 4);
+        a_coerce(&a_pill, MN_RECTANGLE); a_setlocal(&a_pill, 17);
+        emit_pill_layer(&a_pill, 16, 17, 18, 0.0, 0.0, 0.0, 0, 0, 0, 0.0);
+        emit_pill_layer(&a_pill, 16, 17, 18, -1.5, 3.0, 2.0, 1, 0x000000, 1, 0.08);
+        emit_pill_layer(&a_pill, 16, 17, 18, -5.0, 10.0, 6.0, 1, 0x000000, 1, 0.14);
+        a_label(&a_pill, "hdr_pill_skip");
+
+        asm_init(&a_w, &ctx);
+        emit_safe_area_width(&a_w);
+        a_setlocal(&a_w, 14);
+        a_getlocal(&a_w, 14); a_pushdbl(&a_w, 1200.0); a_br(&a_w, 0x15, "hdr_w_done"); /* iflt */
+        a_getlocal(&a_w, 14); a_pushdbl(&a_w, 0.5); a_mul(&a_w); a_convert_d(&a_w); a_setlocal(&a_w, 14);
+        a_getlocal(&a_w, 14); a_pushdbl(&a_w, 1080.0); a_br(&a_w, 0x18, "hdr_w_done"); /* ifge */
+        a_pushdbl(&a_w, 1080.0); a_setlocal(&a_w, 14);
+        a_label(&a_w, "hdr_w_done");
+
+        int ok = apply_splice(b, 1614, sizeof(pat_sw), &a_l14, err, err_cap)
+              && apply_splice(b, 1576, 0, &a_pill, err, err_cap)
+              && apply_splice(b, 1562, sizeof(pat_sw), &a_l14, err, err_cap)
+              && apply_splice(b, 1543, sizeof(pat_sw), &a_l14, err, err_cap)
+              && apply_splice(b, 1174, sizeof(pat_sw), &a_l14, err, err_cap)
+              && apply_splice(b, 273, 0, &a_w, err, err_cap);
+        asm_free(&a_l14);
+        asm_free(&a_pill);
+        asm_free(&a_w);
+        if (!ok) goto cleanup;
+        if (b->lc < 19) b->lc = 19;
+        if (b->ms < 12) b->ms = 12;
+    }
+    /* 33c. HudAttentionNotificationManagerView.run (#80316): align notification popup stack
+     *      to the Dynamic Island left edge (right beneath the bell icon). */
+    {
+        static const uint8_t pat_notif_x[15] = {
+            0x5E, 0x83, 0xD9, 0x01, 0x66, 0x83, 0xD9, 0x01,
+            0xD2, 0x66, 0xF6, 0x25, 0x68, 0xF6, 0x25
+        };
+        size_t off_n = 0;
+        b = abc_find_body(&ctx, 80316);
+        if (!b || !find_unique_pattern(b->code, b->code_len, pat_notif_x, sizeof(pat_notif_x),
+                                       &off_n, "HudAttentionNotificationManagerView.run layer.x",
+                                       err, err_cap)) {
+            if (!b) set_err(err, err_cap, "HudAttentionNotificationManagerView.run (#80316) missing");
+            goto cleanup;
+        }
+        asm_free(&a); asm_init(&a, &ctx);
+        a_getlocal(&a, 2); a_getprop(&a, MN_WIDTH); a_convert_d(&a);
+        a_pushdbl(&a, 1200.0); a_br(&a, 0x15, "notif_x_skip"); /* iflt */
+        a_getlocal(&a, 2); a_getprop(&a, MN_WIDTH); a_convert_d(&a);
+        a_pushdbl(&a, 0.5); a_mul(&a); a_convert_d(&a); a_setlocal(&a, 14);
+        a_getlocal(&a, 14); a_pushdbl(&a, 1080.0); a_br(&a, 0x18, "notif_x_wok"); /* ifge */
+        a_pushdbl(&a, 1080.0); a_setlocal(&a, 14);
+        a_label(&a, "notif_x_wok");
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
+        a_getlocal(&a, 2); a_getprop(&a, MN_X); a_convert_d(&a);
+        a_getlocal(&a, 2); a_getprop(&a, MN_WIDTH); a_convert_d(&a);
+        a_getlocal(&a, 14); a_sub(&a); a_convert_d(&a);
+        a_pushdbl(&a, 0.5); a_mul(&a); a_convert_d(&a);
+        a_add(&a); a_convert_d(&a);
+        a_setprop(&a, MN_X);
+        /* Clean full-height rectangular clipQuad at x = layer.x - 2 */
+        a_findpropstrict(&a, MN_QUAD);
+        a_getlocal(&a, 2); a_getprop(&a, MN_WIDTH); a_convert_d(&a);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getprop(&a, MN_X); a_convert_d(&a);
+        a_getlocal(&a, 2); a_getprop(&a, MN_X); a_convert_d(&a);
+        a_sub(&a); a_sub(&a); a_pushdbl(&a, 2.0); a_add(&a); a_convert_d(&a);
+        a_getlocal(&a, 2); a_getprop(&a, MN_HEIGHT); a_convert_d(&a);
+        a_pushint(&a, 0xFFFFFF);
+        a_constructprop(&a, MN_QUAD, 3); a_coerce(&a, MN_QUAD); a_setlocal(&a, 15);
+        a_getlocal(&a, 15); a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getprop(&a, MN_X); a_convert_d(&a);
+        a_pushdbl(&a, 2.0); a_sub(&a); a_convert_d(&a); a_setprop(&a, MN_X);
+        a_getlocal(&a, 15); a_getlocal(&a, 2); a_getprop(&a, MN_Y); a_setprop(&a, MN_Y);
+        a_getlocal(&a, 15); a_pushfalse(&a); a_setprop(&a, MN_VISIBLE);
+        a_findproperty(&a, MN_PARENT_LAYER); a_getprop(&a, MN_PARENT_LAYER); a_getlocal(&a, 15); a_callpropvoid(&a, MN_ADD_CHILD, 1);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getlocal(&a, 15); a_setprop(&a, MN_MASK);
+        a_label(&a, "notif_x_skip");
+        if (!apply_splice(b, off_n + sizeof(pat_notif_x), 0, &a, err, err_cap)) goto cleanup;
+        if (b->lc < 16) b->lc = 16;
+        if (b->ms < 11) b->ms = 11;
+    }
+
+    /* 33d. HudAttentionNotificationView.run (#80326): unparented local-space rounded-left mask
+     *      on this.layer (r=11, y=10.4..111.8) + crisp 3.6px white border (y=12.2..110.0 center). */
+    {
+        static const double tl_pts[8][2] = {
+            { 9.20516903745162,   12.37677542029028 },
+            { 7.479312422241175,  12.900308300896162 },
+            { 5.888753856219663,  13.75047956681658 },
+            { 4.494617613083764,  14.894617613083762 },
+            { 3.350479566816583,  16.288753856219657 },
+            { 2.5003083008961635, 17.87931242224117 },
+            { 1.9767754202902807, 19.605169037451617 },
+            { 1.8000000000000007, 21.4 }
+        };
+        static const double bl_pts[8][2] = {
+            { 1.9767754202902807, 102.59483096254839 },
+            { 2.5003083008961635, 104.32068757775882 },
+            { 3.350479566816583,  105.91124614378033 },
+            { 4.494617613083764,  107.30538238691624 },
+            { 5.888753856219663,  108.44952043318341 },
+            { 7.479312422241175,  109.29969169910383 },
+            { 9.20516903745162,   109.82322457970972 },
+            { 11.0,               110.0 }
+        };
+        b = abc_find_body(&ctx, 80326);
+        if (!b || b->ec != 0 || b->code_len < 1 || b->code[b->code_len - 1] != 0x47) {
+            set_err(err, err_cap, "HudAttentionNotificationView.run (#80326) signature mismatch");
+            goto cleanup;
+        }
+        asm_free(&a); asm_init(&a, &ctx);
+        a_findproperty(&a, MN_MANAGER); a_getprop(&a, MN_MANAGER); a_getprop(&a, MN_PEEK);
+        a_callprop(&a, MN_GET_MAX_RECT, 0); a_getprop(&a, MN_WIDTH); a_convert_d(&a);
+        a_pushdbl(&a, 1200.0); a_br(&a, 0x15, "nv_skip");
+        /* 1) Unparented local-space rounded-left mask sprite on this.layer (r=11, y=10.4..111.8) */
+        a_findpropstrict(&a, MN_SPRITE); a_constructprop(&a, MN_SPRITE, 0);
+        a_coerce(&a, MN_SPRITE); a_setlocal(&a, 7);
+        a_findpropstrict(&a, MN_SHAPE); a_constructprop(&a, MN_SHAPE, 0);
+        a_coerce(&a, MN_SHAPE); a_setlocal(&a, 8);
+        a_getlocal(&a, 8); a_getprop(&a, MN_GRAPHICS); a_setlocal(&a, 9);
+        {
+            static const double mrs[2][4] = { { 11.0, 10.4, 21.0, 101.4 }, { 0.0, 21.4, 11.0, 79.4 } };
+            for (int i = 0; i < 2; i++) {
+                a_getlocal(&a, 9); a_pushint(&a, 0xFFFFFF); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+                a_getlocal(&a, 9); a_pushdbl(&a, mrs[i][0]); a_pushdbl(&a, mrs[i][1]); a_pushdbl(&a, mrs[i][2]); a_pushdbl(&a, mrs[i][3]); a_callpropvoid(&a, MN_DRAW_RECT, 4);
+                a_getlocal(&a, 9); a_callpropvoid(&a, MN_END_FILL, 0);
+            }
+            static const double mcys[2] = { 21.4, 100.8 };
+            for (int i = 0; i < 2; i++) {
+                a_getlocal(&a, 9); a_pushint(&a, 0xFFFFFF); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+                a_getlocal(&a, 9); a_pushdbl(&a, 11.0); a_pushdbl(&a, mcys[i]); a_pushdbl(&a, 11.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
+                a_getlocal(&a, 9); a_callpropvoid(&a, MN_END_FILL, 0);
+            }
+        }
+        a_findpropstrict(&a, MN_BITMAP_DATA);
+        a_pushint(&a, 32); a_pushint(&a, 130); a_pushtrue(&a); a_pushint(&a, 0);
+        a_constructprop(&a, MN_BITMAP_DATA, 4); a_coerce(&a, MN_BITMAP_DATA); a_setlocal(&a, 10);
+        a_getlocal(&a, 10); a_getlocal(&a, 8); a_callpropvoid(&a, MN_DRAW, 1);
+        a_getlex(&a, MN_TEXTURE_CLS); a_getlocal(&a, 10);
+        a_callprop(&a, MN_FROM_BITMAP_DATA, 1); a_coerce(&a, MN_TEXTURE_CLS); a_setlocal(&a, 8);
+        a_findpropstrict(&a, MN_IMAGE); a_getlocal(&a, 8);
+        a_constructprop(&a, MN_IMAGE, 1); a_coerce(&a, MN_IMAGE); a_setlocal(&a, 8);
+        a_getlocal(&a, 7); a_getlocal(&a, 8); a_callpropvoid(&a, MN_ADD_CHILD, 1);
+        a_findpropstrict(&a, MN_QUAD); a_pushdbl(&a, 740.0); a_pushdbl(&a, 220.0); a_pushint(&a, 0xFFFFFF);
+        a_constructprop(&a, MN_QUAD, 3); a_coerce(&a, MN_QUAD); a_setlocal(&a, 8);
+        a_getlocal(&a, 8); a_pushdbl(&a, 32.0); a_setprop(&a, MN_X);
+        a_getlocal(&a, 8); a_pushdbl(&a, -40.0); a_setprop(&a, MN_Y);
+        a_getlocal(&a, 7); a_getlocal(&a, 8); a_callpropvoid(&a, MN_ADD_CHILD, 1);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getlocal(&a, 7); a_setprop(&a, MN_MASK);
+        /* 2) Crisp 3.6px white rounded-left border frame aligned to y=12.2..110.0 center */
+        a_findpropstrict(&a, MN_SHAPE); a_constructprop(&a, MN_SHAPE, 0);
+        a_coerce(&a, MN_SHAPE); a_setlocal(&a, 7);
+        a_getlocal(&a, 7); a_getprop(&a, MN_GRAPHICS); a_setlocal(&a, 8);
+        a_getlocal(&a, 8); a_pushdbl(&a, 3.6); a_pushint(&a, 0xFFFFFF); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 8); a_pushdbl(&a, 24.0); a_pushdbl(&a, 12.2); a_callpropvoid(&a, MN_MOVE_TO, 2);
+        a_getlocal(&a, 8); a_pushdbl(&a, 11.0); a_pushdbl(&a, 12.2); a_callpropvoid(&a, MN_LINE_TO, 2);
+        for (int i = 0; i < 8; i++) {
+            a_getlocal(&a, 8); a_pushdbl(&a, tl_pts[i][0]); a_pushdbl(&a, tl_pts[i][1]); a_callpropvoid(&a, MN_LINE_TO, 2);
+        }
+        a_getlocal(&a, 8); a_pushdbl(&a, 1.8); a_pushdbl(&a, 100.8); a_callpropvoid(&a, MN_LINE_TO, 2);
+        for (int i = 0; i < 8; i++) {
+            a_getlocal(&a, 8); a_pushdbl(&a, bl_pts[i][0]); a_pushdbl(&a, bl_pts[i][1]); a_callpropvoid(&a, MN_LINE_TO, 2);
+        }
+        a_getlocal(&a, 8); a_pushdbl(&a, 24.0); a_pushdbl(&a, 110.0); a_callpropvoid(&a, MN_LINE_TO, 2);
+        a_findpropstrict(&a, MN_BITMAP_DATA);
+        a_pushint(&a, 26); a_pushint(&a, 130); a_pushtrue(&a); a_pushint(&a, 0);
+        a_constructprop(&a, MN_BITMAP_DATA, 4); a_coerce(&a, MN_BITMAP_DATA); a_setlocal(&a, 9);
+        a_getlocal(&a, 9); a_getlocal(&a, 7); a_callpropvoid(&a, MN_DRAW, 1);
+        a_getlex(&a, MN_TEXTURE_CLS); a_getlocal(&a, 9);
+        a_callprop(&a, MN_FROM_BITMAP_DATA, 1); a_coerce(&a, MN_TEXTURE_CLS); a_setlocal(&a, 7);
+        a_findpropstrict(&a, MN_IMAGE); a_getlocal(&a, 7);
+        a_constructprop(&a, MN_IMAGE, 1); a_coerce(&a, MN_IMAGE); a_setlocal(&a, 7);
+        a_getlocal(&a, 7); a_pushdbl(&a, 0.0); a_setprop(&a, MN_X);
+        a_getlocal(&a, 7); a_pushdbl(&a, 0.0); a_setprop(&a, MN_Y);
+        a_getlocal(&a, 7); a_pushfalse(&a); a_setprop(&a, MN_TOUCHABLE);
+        a_getlocal(&a, 7); a_pushfalse(&a); a_setprop(&a, MN_VISIBLE);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getlocal(&a, 7); a_callpropvoid(&a, MN_ADD_CHILD, 1);
+        a_label(&a, "nv_skip");
+        if (!apply_splice(b, b->code_len - 1, 0, &a, err, err_cap)) goto cleanup;
+        if (b->lc < 11) b->lc = 11;
+        if (b->ms < 11) b->ms = 11;
+    }
+
+    /* 33e. HudAttentionNotificationView.draw (#80331): sync left-border Image visibility
+     *      with openQuad.visible so brackets never linger when the bell is closed or empty. */
+    {
+        b = abc_find_body(&ctx, 80331);
+        if (!b || b->ec != 0 || b->code_len < 1 || b->code[b->code_len - 1] != 0x47) {
+            set_err(err, err_cap, "HudAttentionNotificationView.draw (#80331) signature mismatch");
+            goto cleanup;
+        }
+        asm_free(&a); asm_init(&a, &ctx);
+        a_findproperty(&a, MN_OPEN_QUAD); a_getprop(&a, MN_OPEN_QUAD); a_u8(&a, 0x20); a_br(&a, 0x13, "nvd_done");
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getprop(&a, MN_NUM_CHILDREN); a_u8(&a, 0x73); a_setlocal(&a, 5);
+        a_pushbyte(&a, 0); a_u8(&a, 0x73); a_setlocal(&a, 6);
+        a_label(&a, "nvd_loop");
+        a_u8(&a, 0x09);
+        a_getlocal(&a, 6); a_getlocal(&a, 5); a_br(&a, 0x18, "nvd_done");
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getlocal(&a, 6); a_callprop(&a, MN_GET_CHILD_AT, 1); a_setlocal(&a, 7);
+        a_getlocal(&a, 7); a_getlex(&a, MN_IMAGE); a_u8(&a, 0xB3); /* istypelate */
+        a_br(&a, 0x12, "nvd_next"); /* iffalse */
+        a_getlocal(&a, 7); a_findproperty(&a, MN_OPEN_QUAD); a_getprop(&a, MN_OPEN_QUAD); a_getprop(&a, MN_VISIBLE); a_setprop(&a, MN_VISIBLE);
+        a_label(&a, "nvd_next");
+        a_getlocal(&a, 6); a_pushbyte(&a, 1); a_add(&a); a_u8(&a, 0x73); a_setlocal(&a, 6);
+        a_br(&a, 0x10, "nvd_loop");
+        a_label(&a, "nvd_done");
+        if (!apply_splice(b, b->code_len - 1, 0, &a, err, err_cap)) goto cleanup;
+        if (b->lc < 8) b->lc = 8;
+        if (b->ms < 6) b->ms = 6;
+    }
+
+    /* 34. HomeSwitcherView.run (#72361): extend the -15 deg diagonal character banner
+     *     (backgroundDecoration, maskQuad, and separatorBorder) symmetrically along
+     *     each element's own local X axis without flattening unrotated wrappers. */
+    {
+        b = abc_find_body(&ctx, 72361);
+        if (!b || b->ec != 0 || b->code_len < 1 || b->code[b->code_len - 1] != 0x47) {
+            set_err(err, err_cap, "HomeSwitcherView.run (#72361) signature mismatch");
+            goto cleanup;
+        }
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_safe_area_width(&a);
+        a_pushdbl(&a, 1200.0); a_br(&a, 0x15, "hs_ext_skip"); /* iflt */
+        a_findproperty(&a, MN_BG_DECO); a_getprop(&a, MN_BG_DECO); a_setlocal(&a, 2);
+        emit_extend_along_local_x(&a, 2, 4.0, "hs_deco_done");
+        a_findproperty(&a, MN_MASK_QUAD); a_getprop(&a, MN_MASK_QUAD); a_setlocal(&a, 2);
+        emit_extend_along_local_x(&a, 2, 4.0, "hs_mask_done");
+        a_findproperty(&a, MN_SEP_BORDER); a_getprop(&a, MN_SEP_BORDER); a_setlocal(&a, 13);
+        a_getlocal(&a, 13); a_u8(&a, 0x20); a_br(&a, 0x13, "hs_ext_skip"); /* pushnull; ifeq */
+        a_u8(&a, 0x56); a_u8(&a, 0x00); a_coerce(&a, MN_ARRAY); a_setlocal(&a, 8); /* stack = [] */
+        a_getlocal(&a, 8); a_getlocal(&a, 13); a_callpropvoid(&a, MN_PUSH, 1);
+        a_pushbyte(&a, 0); a_u8(&a, 0x73); a_setlocal(&a, 7);   /* idx = 0 */
+        a_pushbyte(&a, 0); a_u8(&a, 0x73); a_setlocal(&a, 10);  /* foundRotated = 0 */
+        a_label(&a, "hs_wl_loop");
+        a_u8(&a, 0x09); /* AVM2 label opcode for backward branch */
+        a_getlocal(&a, 7); a_getlocal(&a, 8); a_getprop(&a, MN_LENGTH); a_u8(&a, 0x73);
+        a_br(&a, 0x18, "hs_wl_done"); /* ifge */
+        a_getlocal(&a, 8); a_getlocal(&a, 7); a_getprop(&a, MN_IDX); a_setlocal(&a, 9);
+        a_getlocal(&a, 7); a_pushbyte(&a, 1); a_add(&a); a_u8(&a, 0x73); a_setlocal(&a, 7);
+        a_getlocal(&a, 9); a_u8(&a, 0x20); a_br(&a, 0x13, "hs_wl_loop"); /* pushnull; ifeq */
+        a_getlocal(&a, 9); a_getprop(&a, MN_TRANS_MATRIX); a_getprop(&a, MN_MAT_B); a_convert_d(&a);
+        a_pushdbl(&a, 0.01); a_br(&a, 0x17, "hs_wl_ext"); /* ifgt */
+        a_getlocal(&a, 9); a_getprop(&a, MN_TRANS_MATRIX); a_getprop(&a, MN_MAT_B); a_convert_d(&a);
+        a_pushdbl(&a, -0.01); a_br(&a, 0x15, "hs_wl_ext"); /* iflt */
+        a_getlocal(&a, 9); a_getlex(&a, MN_DISP_CONTAINER); a_u8(&a, 0xB3); /* istypelate */
+        a_br(&a, 0x12, "hs_wl_loop"); /* iffalse */
+        a_getlocal(&a, 9); a_getprop(&a, MN_NUM_CHILDREN); a_u8(&a, 0x73); a_setlocal(&a, 12);
+        a_pushbyte(&a, 0); a_u8(&a, 0x73); a_setlocal(&a, 11);
+        a_label(&a, "hs_ch_loop");
+        a_u8(&a, 0x09); /* AVM2 label opcode for backward branch */
+        a_getlocal(&a, 11); a_getlocal(&a, 12); a_br(&a, 0x18, "hs_wl_loop"); /* ifge */
+        a_getlocal(&a, 8); a_getlocal(&a, 9); a_getlocal(&a, 11);
+        a_callprop(&a, MN_GET_CHILD_AT, 1); a_callpropvoid(&a, MN_PUSH, 1);
+        a_getlocal(&a, 11); a_pushbyte(&a, 1); a_add(&a); a_u8(&a, 0x73); a_setlocal(&a, 11);
+        a_br(&a, 0x10, "hs_ch_loop"); /* jump */
+        a_label(&a, "hs_wl_ext");
+        a_pushbyte(&a, 1); a_u8(&a, 0x73); a_setlocal(&a, 10); /* foundRotated = 1 */
+        a_getlocal(&a, 9); a_setlocal(&a, 2);
+        emit_extend_along_local_x(&a, 2, 4.0, "hs_sep_r_done");
+        a_br(&a, 0x10, "hs_wl_loop"); /* jump */
+        a_label(&a, "hs_wl_done");
+        a_getlocal(&a, 10); a_pushbyte(&a, 0); a_br(&a, 0x14, "hs_ext_skip"); /* ifne */
+        a_getlocal(&a, 13); a_getlocal(&a, 13);
+        a_callprop(&a, MN_GET_BOUNDS, 1); a_coerce(&a, MN_RECTANGLE); a_setlocal(&a, 3);
+        a_getlocal(&a, 3); a_getprop(&a, MN_WIDTH); a_convert_d(&a); a_pushdbl(&a, 0.0);
+        a_br(&a, 0x13, "hs_ext_skip"); /* ifeq */
+        a_findpropstrict(&a, MN_QUAD); a_pushdbl(&a, 5200.0); a_pushdbl(&a, 16.0); a_pushint(&a, 0xFFFFFF);
+        a_constructprop(&a, MN_QUAD, 3); a_coerce(&a, MN_QUAD); a_setlocal(&a, 2);
+        a_getlocal(&a, 2); a_pushdbl(&a, 2600.0); a_setprop(&a, MN_PIVOT_X);
+        a_getlocal(&a, 2); a_pushdbl(&a, 8.0); a_setprop(&a, MN_PIVOT_Y);
+        a_getlocal(&a, 2); a_getlocal(&a, 3); a_getprop(&a, MN_X); a_convert_d(&a);
+        a_getlocal(&a, 3); a_getprop(&a, MN_WIDTH); a_convert_d(&a); a_pushdbl(&a, 0.5); a_mul(&a);
+        a_add(&a); a_convert_d(&a); a_setprop(&a, MN_X);
+        a_getlocal(&a, 2); a_getlocal(&a, 3); a_getprop(&a, MN_Y); a_convert_d(&a);
+        a_getlocal(&a, 3); a_getprop(&a, MN_HEIGHT); a_convert_d(&a); a_pushdbl(&a, 0.5); a_mul(&a);
+        a_add(&a); a_convert_d(&a); a_setprop(&a, MN_Y);
+        a_getlocal(&a, 2); a_pushdbl(&a, -0.2617993877991494); a_setprop(&a, MN_ROTATION);
+        a_getlocal(&a, 13); a_getlocal(&a, 2); a_pushbyte(&a, 0); a_callpropvoid(&a, MN_ADD_CHILD_AT, 2);
+        a_label(&a, "hs_ext_skip");
+        if (!apply_splice(b, b->code_len - 1, 0, &a, err, err_cap)) goto cleanup;
+        if (b->lc < 14) b->lc = 14;
+        if (b->ms < 12) b->ms = 12;
     }
 
     /* Rebuild DoABC tag 323 and splice back into SWF */
