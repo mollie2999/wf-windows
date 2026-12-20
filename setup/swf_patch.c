@@ -1929,6 +1929,49 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         buf_free(&pat);
     }
 
+    /* 28. Optimize uncached multi-pass BlurFilter in QuestResultView.run (#75914) & HomeView.run (#71788) */
+    {
+        static const uint32_t MN_BLUR_FILTER = 56856;
+        int dok = 1;
+        uint32_t d08 = abc_dbl_idx(&ctx, 0.8, &dok);
+        if (!dok) { set_err(err, err_cap, "OOM"); goto cleanup; }
+        static const struct { uint32_t mid; uint8_t blur_val; const char *lbl; } bfs[] = {
+            { 75914, 5, "QuestResultView" },
+            { 71788, 8, "HomeView" },
+        };
+        for (size_t g = 0; g < sizeof(bfs) / sizeof(bfs[0]); g++) {
+            b = abc_find_body(&ctx, bfs[g].mid);
+            if (!b || b->ec != 0) { set_err(err, err_cap, "%s missing", bfs[g].lbl); goto cleanup; }
+            buf_t pat = {0};
+            buf_push(&pat, 0x5D); buf_append_u30(&pat, MN_BLUR_FILTER);
+            buf_push(&pat, 0x24); buf_push(&pat, bfs[g].blur_val);
+            buf_push(&pat, 0x24); buf_push(&pat, bfs[g].blur_val);
+            buf_push(&pat, 0x2F); buf_append_u30(&pat, d08);
+            buf_push(&pat, 0x4A); buf_append_u30(&pat, MN_BLUR_FILTER); buf_push(&pat, 0x03);
+            size_t found_at = SIZE_MAX;
+            for (size_t i = 0; i + pat.len <= b->code_len; i++) {
+                if (memcmp(b->code + i, pat.data, pat.len) == 0) { found_at = i; break; }
+            }
+            if (found_at == SIZE_MAX) {
+                buf_free(&pat);
+                set_err(err, err_cap, "%s BlurFilter missing", bfs[g].lbl);
+                goto cleanup;
+            }
+            asm_free(&a); asm_init(&a, &ctx);
+            a_findpropstrict(&a, MN_BLUR_FILTER);
+            a_pushdbl(&a, 1.75);
+            a_pushdbl(&a, 1.75);
+            a_pushdbl(&a, 0.25);
+            a_constructprop(&a, MN_BLUR_FILTER, 3);
+            if (!apply_splice(b, found_at, pat.len, &a, err, err_cap)) {
+                buf_free(&pat);
+                goto cleanup;
+            }
+            if (b->ms < 6) b->ms = 6;
+            buf_free(&pat);
+        }
+    }
+
     /* Rebuild DoABC tag 323 and splice back into SWF */
     {
         buf_t new_abc = {0};

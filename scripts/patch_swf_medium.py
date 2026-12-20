@@ -1322,6 +1322,33 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
             search_from = idx + len(pat_gc_base) + len(ins)
         rec["ms"] = max(rec["ms"], 10)
 
+    # 28. Optimize uncached multi-pass BlurFilter in QuestResultView.run (#75914) & HomeView.run (#71788):
+    #     Neither view calls .cache(), so Starling re-runs all blur passes every frame.
+    #     Drop from (5/8, 5/8, 0.8) [6-8 passes at 0.8x res] to (1.75, 1.75, 0.25) [2 passes at 0.25x res at 1080p].
+    MN_BLUR_FILTER = 56856
+    dbl_08 = ctx.dbl_idx(0.8)
+    for mid, label, blur_val in (
+        (75914, "QuestResultView", 5),
+        (71788, "HomeView", 8),
+    ):
+        rec = ctx.body_by_mid[mid]
+        assert rec["ec"] == 0
+        pat_blur = (
+            b"\x5D" + enc_u30(MN_BLUR_FILTER) +
+            bytes((0x24, blur_val, 0x24, blur_val)) +
+            b"\x2F" + enc_u30(dbl_08) +
+            b"\x4A" + enc_u30(MN_BLUR_FILTER) + b"\x03"
+        )
+        off = find_pattern(rec["code"], pat_blur, f"{label} BlurFilter")
+        a = Asm(ctx)
+        a.findpropstrict(MN_BLUR_FILTER)
+        a.pushdbl_val(1.75)
+        a.pushdbl_val(1.75)
+        a.pushdbl_val(0.25)
+        a.constructprop(MN_BLUR_FILTER, 3)
+        rec["code"] = splice_and_relocate(rec["code"], off, len(pat_blur), a.build())
+        rec["ms"] = max(rec["ms"], 6)
+
     new_abc = ctx.rebuild()
     new_tag_body = abc_prefix + new_abc
     new_tag_hdr = struct.pack("<HI", (82 << 6) | 0x3F, len(new_tag_body))
