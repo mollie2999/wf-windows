@@ -741,6 +741,267 @@ done:
     return ok;
 }
 
+static int is_dotted_version(const char *s) {
+    if (!s || !*s) return 0;
+    int has_dot = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p == '.') {
+            has_dot = 1;
+        } else if (*p < '0' || *p > '9') {
+            return 0;
+        }
+    }
+    return has_dot;
+}
+
+static int compare_dotted_versions(const char *a, const char *b) {
+    const char *pa = a;
+    const char *pb = b;
+    while (*pa || *pb) {
+        unsigned long va = 0, vb = 0;
+        while (*pa >= '0' && *pa <= '9') { va = va * 10 + (unsigned long)(*pa - '0'); pa++; }
+        while (*pb >= '0' && *pb <= '9') { vb = vb * 10 + (unsigned long)(*pb - '0'); pb++; }
+        if (va != vb) return va < vb ? -1 : 1;
+        if (*pa == '.') pa++;
+        if (*pb == '.') pb++;
+    }
+    return 0;
+}
+
+static int derive_entities_csv_url(const download_job_t *job, char *out, size_t cap) {
+    if (!job || !out || cap < 32) return 0;
+    char best_prefix[768];
+    char best_ver[64];
+    best_prefix[0] = '\0';
+    best_ver[0] = '\0';
+
+    for (uint32_t i = 0; i < job->count; i++) {
+        const char *url = job->items[i].location;
+        if (!url) continue;
+        const char *arch = strstr(url, "/archive-");
+        if (!arch) continue;
+        const char *sasset = strstr(arch, "/s_asset-");
+        int is_short = (sasset != NULL) || (strstr(arch, "-short/") != NULL);
+        if (!is_short) continue;
+        const char *name_start = sasset ? (sasset + 9) : strstr(arch, "/asset-");
+        if (!name_start) continue;
+        if (!sasset) name_start += 7;
+
+        /* Base: <ver>-<idx>-<hash>.zip ; Diff: <fromVer>-<toVer>-<idx>-<hash>.zip */
+        const char *d1 = strchr(name_start, '-');
+        if (!d1 || d1 == name_start) continue;
+        char v1[64];
+        size_t l1 = (size_t)(d1 - name_start);
+        if (l1 >= sizeof(v1)) continue;
+        memcpy(v1, name_start, l1);
+        v1[l1] = '\0';
+
+        const char *candidate = v1;
+        char v2[64];
+        const char *d2 = strchr(d1 + 1, '-');
+        if (d2 && d2 > d1 + 1) {
+            size_t l2 = (size_t)(d2 - (d1 + 1));
+            if (l2 < sizeof(v2)) {
+                memcpy(v2, d1 + 1, l2);
+                v2[l2] = '\0';
+                if (is_dotted_version(v2)) candidate = v2;
+            }
+        }
+        if (!is_dotted_version(candidate)) continue;
+
+        size_t prefix_len = (size_t)(arch - url);
+        if (prefix_len >= sizeof(best_prefix)) continue;
+        if (best_ver[0] == '\0' || compare_dotted_versions(candidate, best_ver) > 0) {
+            memcpy(best_prefix, url, prefix_len);
+            best_prefix[prefix_len] = '\0';
+            strncpy(best_ver, candidate, sizeof(best_ver) - 1);
+            best_ver[sizeof(best_ver) - 1] = '\0';
+        }
+    }
+
+    if (best_ver[0] == '\0') return 0;
+    int n = snprintf(out, cap, "%s/entities/%s-android_medium.csv", best_prefix, best_ver);
+    return (n > 0 && (size_t)n < cap) ? 1 : 0;
+}
+
+static int make_hash_rel_path(const char *rel_bs, char *out, size_t cap) {
+    /* Input:  production\upload\00\<sha1>
+     * Output: production\upload\hash\00\<sha1>.hash
+     * Matches FileReader.hx regex ^(.*)/([^/]+/[^/]+)$ -> $1/hash/$2.hash */
+    if (!rel_bs || !out || cap < 16) return 0;
+    const char *s1 = strrchr(rel_bs, '\\');
+    if (!s1 || s1 == rel_bs) return 0;
+    const char *s2 = s1 - 1;
+    while (s2 > rel_bs && *s2 != '\\') s2--;
+    if (*s2 != '\\' || s2 == rel_bs) return 0;
+    size_t parent_len = (size_t)(s2 - rel_bs);
+    const char *tail = s2 + 1;
+    int n = snprintf(out, cap, "%.*s\\hash\\%s.hash", (int)parent_len, rel_bs, tail);
+    return (n > 0 && (size_t)n < cap) ? 1 : 0;
+}
+
+static void generate_hash_stubs_for_short(HINTERNET hSession, const download_job_t *job) {
+    char streaming_val[16];
+    wf_read_ini("streaming", "1", streaming_val, sizeof(streaming_val));
+    if (strcmp(streaming_val, "0") == 0) {
+        wf_log(TAG, "Streaming hash stub generation disabled (streaming=0)");
+        return;
+    }
+
+    char csv_url[1024];
+    if (!derive_entities_csv_url(job, csv_url, sizeof(csv_url))) {
+        return;
+    }
+
+    ULONGLONG t0 = GetTickCount64();
+    char csv_tmp_utf8[1024];
+    snprintf(csv_tmp_utf8, sizeof(csv_tmp_utf8), "%s\\__wf_entities_%lu.csv",
+             job->download_dir, (unsigned long)GetCurrentProcessId());
+    wchar_t *csv_tmp_w = utf8_to_wide(csv_tmp_utf8);
+    if (!csv_tmp_w) {
+        wf_log(TAG, "Failed encoding temp CSV path");
+        return;
+    }
+
+    download_job_t csv_job;
+    archive_item_t csv_item;
+    memset(&csv_job, 0, sizeof(csv_job));
+    memset(&csv_item, 0, sizeof(csv_item));
+    csv_item.location = csv_url;
+    csv_job.items = &csv_item;
+    csv_job.count = 1;
+    csv_job.download_dir = job->download_dir;
+    csv_job.idle_timeout_ms = job->idle_timeout_ms;
+    csv_job.total_timeout_ms = job->total_timeout_ms;
+    csv_job.generation = job->generation;
+
+    const char *csv_err_code = "error";
+    char csv_err_msg[256];
+    char csv_lm[128];
+    double dummy_last = 1.0;
+    ULONGLONG dummy_tick = 0;
+    csv_err_msg[0] = '\0';
+    csv_lm[0] = '\0';
+
+    wf_log(TAG, "Downloading entities CSV for on-demand streaming: %s", csv_url);
+    if (!download_archive_to_file(
+            hSession, &csv_job, 0, csv_tmp_w,
+            0.99, 0.0, &dummy_last, &dummy_tick,
+            csv_lm, sizeof(csv_lm),
+            &csv_err_code, csv_err_msg, sizeof(csv_err_msg))) {
+        wf_log(TAG, "Warning: failed downloading entities CSV (%s): %s", csv_err_code, csv_err_msg);
+        DeleteFileW(csv_tmp_w);
+        free(csv_tmp_w);
+        return;
+    }
+
+    FILE *fp = _wfopen(csv_tmp_w, L"rb");
+    if (!fp) {
+        wf_log(TAG, "Warning: failed opening downloaded entities CSV");
+        DeleteFileW(csv_tmp_w);
+        free(csv_tmp_w);
+        return;
+    }
+
+    char line[1024];
+    char last_dir[1024];
+    last_dir[0] = '\0';
+    uint32_t created = 0;
+    uint32_t present = 0;
+    uint32_t failed = 0;
+
+    while (fgets(line, sizeof(line), fp)) {
+        if (InterlockedCompareExchange(&g_cancel, 0, 0) != 0) break;
+
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n' || line[len - 1] == ' ')) {
+            line[--len] = '\0';
+        }
+        if (len == 0) continue;
+
+        /* Format: <rel_path>,<version>,<size>,<url_safe_sha256_hash>,<group> */
+        char *c1 = strchr(line, ',');
+        if (!c1) continue;
+        *c1 = '\0';
+        char *c2 = strchr(c1 + 1, ',');
+        if (!c2) continue;
+        char *c3 = strchr(c2 + 1, ',');
+        if (!c3) continue;
+        char *hash = c3 + 1;
+        char *c4 = strchr(hash, ',');
+        if (c4) *c4 = '\0';
+        if (hash[0] == '\0') continue;
+
+        char rel_bs[512];
+        if (!is_safe_zip_rel_path(line, rel_bs, sizeof(rel_bs))) continue;
+
+        char target_utf8[1024];
+        snprintf(target_utf8, sizeof(target_utf8), "%s\\%s", job->download_dir, rel_bs);
+        wchar_t *target_w = utf8_to_wide(target_utf8);
+        if (!target_w) continue;
+        DWORD attrs = GetFileAttributesW(target_w);
+        free(target_w);
+        if (attrs != INVALID_FILE_ATTRIBUTES) {
+            present++;
+            continue;
+        }
+
+        char hash_rel[640];
+        if (!make_hash_rel_path(rel_bs, hash_rel, sizeof(hash_rel))) {
+            failed++;
+            continue;
+        }
+
+        char hash_utf8[1024];
+        snprintf(hash_utf8, sizeof(hash_utf8), "%s\\%s", job->download_dir, hash_rel);
+
+        char dir_utf8[1024];
+        strncpy(dir_utf8, hash_utf8, sizeof(dir_utf8) - 1);
+        dir_utf8[sizeof(dir_utf8) - 1] = '\0';
+        char *sep = strrchr(dir_utf8, '\\');
+        if (sep) {
+            *sep = '\0';
+            if (strcmp(dir_utf8, last_dir) != 0) {
+                wchar_t *hdir_w = utf8_to_wide(dir_utf8);
+                if (!hdir_w || !ensure_dir_recursive_w(hdir_w)) {
+                    free(hdir_w);
+                    failed++;
+                    continue;
+                }
+                free(hdir_w);
+                strncpy(last_dir, dir_utf8, sizeof(last_dir) - 1);
+                last_dir[sizeof(last_dir) - 1] = '\0';
+            }
+        }
+
+        wchar_t *hash_w = utf8_to_wide(hash_utf8);
+        if (!hash_w) {
+            failed++;
+            continue;
+        }
+        HANDLE hStub = CreateFileW(hash_w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        free(hash_w);
+        if (hStub == INVALID_HANDLE_VALUE) {
+            failed++;
+            continue;
+        }
+        DWORD hlen = (DWORD)strlen(hash);
+        DWORD hw = 0;
+        if (!WriteFile(hStub, hash, hlen, &hw, NULL) || hw != hlen) {
+            failed++;
+        } else {
+            created++;
+        }
+        CloseHandle(hStub);
+    }
+
+    fclose(fp);
+    DeleteFileW(csv_tmp_w);
+    free(csv_tmp_w);
+    wf_log(TAG, "On-demand hash stubs ready: created=%u present=%u failed=%u (%llu ms)",
+           created, present, failed, (unsigned long long)(GetTickCount64() - t0));
+}
+
 static DWORD WINAPI download_worker(LPVOID param) {
     download_job_t *job = (download_job_t *)param;
     const char *err_code = "error";
@@ -840,6 +1101,7 @@ static DWORD WINAPI download_worker(LPVOID param) {
         maybe_update_progress(job->generation, base_progress, &last_reported, &last_tick, 0);
     }
 
+    generate_hash_stubs_for_short(hSession, job);
     succeeded = 1;
 
 finish:

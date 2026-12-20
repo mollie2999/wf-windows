@@ -1373,6 +1373,20 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
     rec["code"] = rec["code"][:idx_skip] + b"\x27" + rec["code"][idx_skip + 1:]
     parse_instructions(rec["code"])
 
+    # 31. Allow true on-demand streaming in shortened mode (AssetDownloader.isDownloaded #28152):
+    #     Keep the partialDownloadedInfoFile check, but replace the shortened-mode forced-false
+    #     branch with pop; pushfalse; nop*26 so Title/applyLoad accept the starter install while
+    #     FileReader keeps streaming missing .hash assets lazily on demand.
+    rec = ctx.body_by_mid[28152]
+    pat_short = bytes.fromhex("29 60 bf 19 5e a4 13 66 a4 13 46 f0")
+    pat_tail = bytes.fromhex("12 02 00 00 27 48")
+    assert len(rec["code"]) >= 60, "AssetDownloader.isDownloaded too short"
+    assert rec["code"][26:38] == pat_short and rec["code"][54:60] == pat_tail, (
+        "AssetDownloader.isDownloaded (#28152) signature mismatch"
+    )
+    rec["code"] = rec["code"][:26] + b"\x29\x27" + b"\x02" * (54 - 28) + rec["code"][54:]
+    parse_instructions(rec["code"])
+
     new_abc = ctx.rebuild()
     new_tag_body = abc_prefix + new_abc
     new_tag_hdr = struct.pack("<HI", (82 << 6) | 0x3F, len(new_tag_body))

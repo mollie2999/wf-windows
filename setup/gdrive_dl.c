@@ -506,6 +506,8 @@ int gdrive_download_cdn(
 
             for (size_t j = 0; j < files.count; j++) {
                 if (files.items[j].is_folder) continue;
+                /* Skip s_asset-* (short/startup pack): 100% duplicate of asset-*. */
+                if (_wcsnicmp(files.items[j].name, L"s_asset-", 8) == 0) continue;
                 gd_job_t jb;
                 memset(&jb, 0, sizeof(jb));
                 strcpy(jb.file_id, files.items[j].id);

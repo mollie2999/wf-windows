@@ -159,7 +159,10 @@ def main() -> int:
 
         plan: list[tuple[str, str, Path]] = []
         for sf_id, sf_name, _ in sorted(selected, key=lambda x: x[1]):
-            files = [e for e in list_drive_folder(sf_id) if not e[2]]
+            files = [
+                e for e in list_drive_folder(sf_id)
+                if not e[2] and not e[1].lower().startswith("s_asset-")
+            ]
             print(f"[cdn]   {sf_name}: {len(files)} file(s)")
             for fid, fname, _ in files:
                 plan.append((fid, f"{sf_name}/{fname}", base_out / sf_name / fname))

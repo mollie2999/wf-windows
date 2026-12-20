@@ -2017,6 +2017,31 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         b->code[off] = 0x27; /* pushfalse */
     }
 
+    /* 31. Allow true on-demand streaming in shortened mode:
+     *     AssetDownloader.isDownloaded (#28152) normally forces false whenever
+     *     getAssetShortenedMode() is shortened, which triggers the 6.9 GB
+     *     post-tutorial download dialog. Keep the partial-download check, but
+     *     skip the shortened-mode branch so Title/applyLoad accept the starter
+     *     install while FileReader stays in shortened (on-demand) mode. */
+    {
+        static const uint8_t pat_short[12] = {
+            0x29, 0x60, 0xBF, 0x19, 0x5E, 0xA4, 0x13, 0x66, 0xA4, 0x13, 0x46, 0xF0
+        };
+        static const uint8_t pat_tail[6] = {
+            0x12, 0x02, 0x00, 0x00, 0x27, 0x48
+        };
+        b = abc_find_body(&ctx, 28152);
+        if (!b || b->code_len < 60 ||
+            memcmp(b->code + 26, pat_short, sizeof(pat_short)) != 0 ||
+            memcmp(b->code + 54, pat_tail, sizeof(pat_tail)) != 0) {
+            set_err(err, err_cap, "AssetDownloader.isDownloaded (#28152) signature mismatch");
+            goto cleanup;
+        }
+        b->code[26] = 0x29; /* pop */
+        b->code[27] = 0x27; /* pushfalse */
+        memset(b->code + 28, 0x02, 54 - 28); /* nop */
+    }
+
     /* Rebuild DoABC tag 323 and splice back into SWF */
     {
         buf_t new_abc = {0};
