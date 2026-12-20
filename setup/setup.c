@@ -1695,36 +1695,27 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     /* PAGE 2: Server Mode */
     g_hSrvMega = add_ctrl(PAGE_SERVER, g_hWnd, fontBold, L"BUTTON",
                           L"Connect to Megaflipped (wafuri.duckdns.org:8000)",
-                          BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, x, 86, cw, 22, ID_SRV_MEGA);
-    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC",
-             L"Community Reflipped server (2x accelerated pacing, unlimited stamina). Skips local setup.",
-             0, 0, x + 24, 109, cw - 24, 20, 0);
+                          BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, x, 96, cw, 22, ID_SRV_MEGA);
 
     g_hSrvMulti = add_ctrl(PAGE_SERVER, g_hWnd, fontBold, L"BUTTON",
                            L"Connect to multiplayer server (dns.worldfp.com)",
-                           BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 140, cw, 22, ID_SRV_MULTI);
-    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC",
-             L"Game downloads assets automatically — skips local server & CDN step.",
-             0, 0, x + 24, 163, cw - 24, 20, 0);
+                           BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 130, cw, 22, ID_SRV_MULTI);
 
     g_hSrvCustom = add_ctrl(PAGE_SERVER, g_hWnd, fontBold, L"BUTTON",
                             L"Custom server (another private server)",
-                            BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 194, cw, 22, ID_SRV_CUSTOM);
-    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC", L"Server URL:", 0, 0, x + 24, 224, 82, 20, 0);
-    g_hCustomSrvUrl = add_ctrl(PAGE_SERVER, g_hWnd, font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 108, 220, cw - 108, 24, ID_CUSTOM_SRV_URL);
-    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC", L"CDN URL:", 0, 0, x + 24, 254, 82, 20, 0);
-    g_hCustomCdnUrl = add_ctrl(PAGE_SERVER, g_hWnd, font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 108, 250, cw - 108, 24, ID_CUSTOM_CDN_URL);
-    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC",
-             L"CDN URL auto-fills as <Server URL>/patch/Live/2.0.0 — edit if your server uses another path.",
-             0, 0, x + 108, 278, cw - 108, 20, 0);
+                            BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 164, cw, 22, ID_SRV_CUSTOM);
+    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC", L"Server URL:", 0, 0, x + 24, 198, 82, 20, 0);
+    g_hCustomSrvUrl = add_ctrl(PAGE_SERVER, g_hWnd, font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 108, 194, cw - 108, 24, ID_CUSTOM_SRV_URL);
+    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC", L"CDN URL:", 0, 0, x + 24, 230, 82, 20, 0);
+    g_hCustomCdnUrl = add_ctrl(PAGE_SERVER, g_hWnd, font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 108, 226, cw - 108, 24, ID_CUSTOM_CDN_URL);
 
     g_hSrvLocal = add_ctrl(PAGE_SERVER, g_hWnd, fontBold, L"BUTTON",
                            L"Run locally (http://127.0.0.1:8000)",
-                           BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 310, cw, 22, ID_SRV_LOCAL);
+                           BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 274, cw, 22, ID_SRV_LOCAL);
     add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC",
              L"Self-host Starpoint on your PC. Next step lets you download Starpoint and the\r\n"
              L"EN Android CDN from Google Drive.",
-             0, 0, x + 24, 334, cw - 24, 38, 0);
+             0, 0, x + 24, 298, cw - 24, 40, 0);
 
     /* PAGE 3: Local Server & EN Android CDN (skipped for multiplayer!) */
     add_ctrl(PAGE_LOCAL, g_hWnd, fontBold, L"STATIC", L"Starpoint Server (mollie2999/starpoint)", 0, 0, x, 84, cw, 20, 0);
