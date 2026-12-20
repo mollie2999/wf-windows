@@ -1058,6 +1058,7 @@ static int asm_finish(asm_t *a) {
 #define MN_MANAGER          41699
 #define MN_GET_MAX_RECT     61364
 #define MN_OPEN_QUAD        61394
+#define MN_IN_BATTLE        61369
 
 #define LAYER_BG            0
 #define LAYER_TPL_BG        1
@@ -2293,30 +2294,7 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         if (b->ms < 12) b->ms = 12;
     }
 
-    /* 25. PauseButtonView (#60892): scale in-game pause button 1.5x
-       Note: PauseButtonView has no this.maxRect field; local 6 holds param1.globalLogic.getMaxRect(). */
-    b = abc_find_body(&ctx, 60892);
-    if (!b || b->ec != 0) { set_err(err, err_cap, "PauseButtonView missing"); goto cleanup; }
-    {
-        const double pause_scale = 1.5;
-        buf_t pat = {0};
-        buf_push(&pat, 0x5E); buf_append_u30(&pat, 49865);
-        buf_push(&pat, 0x62); buf_push(&pat, 0x07);
-        buf_push(&pat, 0x68); buf_append_u30(&pat, 49865);
-        int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off,
-                                    "PauseButtonView buttonAnimation", err, err_cap);
-        size_t plen = pat.len; buf_free(&pat); if (!f) goto cleanup;
-        asm_free(&a); asm_init(&a, &ctx);
-        a_getlocal(&a, 6); a_getprop(&a, MN_WIDTH); a_convert_d(&a); a_pushdbl(&a, 1200.0); a_br(&a, 0x15, "pb_skip"); /* iflt */
-        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_pushdbl(&a, pause_scale); a_initprop(&a, MN_SCALE);
-        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
-        a_getlocal(&a, 6); a_getprop(&a, MN_X); a_convert_d(&a); a_pushdbl(&a, 1.0 - pause_scale); a_mul(&a); a_initprop(&a, MN_X);
-        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
-        a_pushdbl(&a, 113.0 * (1.0 - pause_scale) + 18.0); a_initprop(&a, MN_Y);
-        a_label(&a, "pb_skip");
-        if (!apply_splice(b, off + plen, 0, &a, err, err_cap)) goto cleanup;
-        if (b->ms < 8) b->ms = 8;
-    }
+    /* 25. PauseButtonView (#60892): kept at vanilla 1x scale and top-left position. */
 
     /* 26. StoryQuestView.run (#78246): scale Skip button 1.45x right-aligned */
     b = abc_find_body(&ctx, 78246);
@@ -2695,6 +2673,9 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         asm_free(&a); asm_init(&a, &ctx);
         a_getlocal(&a, 2); a_getprop(&a, MN_WIDTH); a_convert_d(&a);
         a_pushdbl(&a, 1200.0); a_br(&a, 0x15, "notif_x_skip"); /* iflt */
+        /* In battle there is no Dynamic Island header: keep notifications anchored at the far-left. */
+        a_findproperty(&a, MN_PEEK); a_getprop(&a, MN_PEEK); a_getprop(&a, MN_IN_BATTLE);
+        a_u8(&a, 0x76); a_br(&a, 0x11, "notif_x_skip"); /* convert_b; iftrue */
         a_getlocal(&a, 2); a_getprop(&a, MN_WIDTH); a_convert_d(&a);
         a_pushdbl(&a, 0.5); a_mul(&a); a_convert_d(&a); a_setlocal(&a, 14);
         a_getlocal(&a, 14); a_pushdbl(&a, 1080.0); a_br(&a, 0x18, "notif_x_wok"); /* ifge */
@@ -2760,6 +2741,9 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         a_findproperty(&a, MN_MANAGER); a_getprop(&a, MN_MANAGER); a_getprop(&a, MN_PEEK);
         a_callprop(&a, MN_GET_MAX_RECT, 0); a_getprop(&a, MN_WIDTH); a_convert_d(&a);
         a_pushdbl(&a, 1200.0); a_br(&a, 0x15, "nv_skip");
+        /* In battle notifications sit flush at the far-left screen edge: skip rounded-left mask & border. */
+        a_findproperty(&a, MN_MANAGER); a_getprop(&a, MN_MANAGER); a_getprop(&a, MN_PEEK);
+        a_getprop(&a, MN_IN_BATTLE); a_u8(&a, 0x76); a_br(&a, 0x11, "nv_skip"); /* convert_b; iftrue */
         /* 1) Unparented local-space rounded-left mask sprite on this.layer (r=11, y=10.4..111.8) */
         a_findpropstrict(&a, MN_SPRITE); a_constructprop(&a, MN_SPRITE, 0);
         a_coerce(&a, MN_SPRITE); a_setlocal(&a, 7);

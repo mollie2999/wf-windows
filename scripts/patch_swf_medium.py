@@ -48,7 +48,7 @@
 5. Widescreen UI scaling (applied when maxRect.width > 1200, leaving portrait
    9:16 mobile dimensions untouched):
    - HomeRankPointGaugeView.run (#72312): scale player rank circle & name 1.45x.
-   - PauseButtonView (#60892): scale in-game pause button (and badge) 1.5x.
+   - PauseButtonView (#60892): kept at vanilla 1x scale and top-left anchor.
    - StoryQuestView.run (#78246), GachaBallMovieView.run (#70442), and
      TutorialGachaBallMovieView.run (#79132): scale Skip buttons 1.45x anchored
      to the right edge.
@@ -1545,23 +1545,7 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     rec["lc"] = max(rec["lc"], 20)
     rec["ms"] = max(rec["ms"], 12)
 
-    # 25. PauseButtonView (#60892): scale in-game pause button & badge 1.5x anchored to top-left
-    # Note: PauseButtonView has no this.maxRect field; _loc6_ holds param1.globalLogic.getMaxRect().
-    PAUSE_SCALE = 1.5
-    rec = ctx.body_by_mid[60892]
-    assert rec["ec"] == 0
-    pat_pb = b"\x5e" + enc_u30(49865) + b"\x62\x07\x68" + enc_u30(49865)
-    off = find_pattern(rec["code"], pat_pb, "PauseButtonView buttonAnimation")
-    a = Asm(ctx)
-    a.getlocal(6).getproperty(MN_WIDTH).convert_d().pushdbl_val(1200.0).iflt("pb_skip")
-    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushdbl_val(PAUSE_SCALE).initproperty(MN_SCALE)
-    a.findproperty(MN_LAYER).getproperty(MN_LAYER)
-    a.getlocal(6).getproperty(MN_X).convert_d().pushdbl_val(1.0 - PAUSE_SCALE).multiply().initproperty(MN_X)
-    a.findproperty(MN_LAYER).getproperty(MN_LAYER)
-    a.pushdbl_val(113.0 * (1.0 - PAUSE_SCALE) + 18.0).initproperty(MN_Y)
-    a.label("pb_skip")
-    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_pb), 0, a.build())
-    rec["ms"] = max(rec["ms"], 8)
+    # 25. PauseButtonView (#60892): kept at vanilla 1x scale and top-left position.
 
     # 26. StoryQuestView.run (#78246): scale Skip button 1.45x right-aligned
     rec = ctx.body_by_mid[78246]
@@ -1842,6 +1826,7 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     MN_SPRITE = 6532
     MN_PARENT_LAYER = 28832
     MN_MASK = 28816
+    MN_IN_BATTLE = 61369
 
     rec = ctx.body_by_mid[80316]
     pat_notif_x = (
@@ -1851,6 +1836,8 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     off_notif = find_pattern(rec["code"], pat_notif_x, "HudAttentionNotificationManagerView.run layer.x")
     a_notif = Asm(ctx)
     a_notif.getlocal(2).getproperty(MN_WIDTH).convert_d().pushdbl_val(1200.0).iflt("notif_x_skip")
+    # In battle there is no Dynamic Island header: keep notifications anchored at the far-left.
+    a_notif.findproperty(MN_PEEK).getproperty(MN_PEEK).getproperty(MN_IN_BATTLE).emit(b"\x76").branch(0x11, "notif_x_skip")
     a_notif.getlocal(2).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply().convert_d().setlocal(14)
     a_notif.getlocal(14).pushdbl_val(1080.0).ifge("notif_x_wok")
     a_notif.pushdbl_val(1080.0).setlocal(14)
@@ -1892,6 +1879,8 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     assert rec["ec"] == 0 and rec["code"][-1:] == b"\x47", "HudAttentionNotificationView.run (#80326) signature mismatch"
     a_nv = Asm(ctx)
     a_nv.findproperty(MN_MANAGER).getproperty(MN_MANAGER).getproperty(MN_PEEK).callproperty(MN_GET_MAX_RECT, 0).getproperty(MN_WIDTH).convert_d().pushdbl_val(1200.0).iflt("nv_skip")
+    # In battle notifications sit flush at the far-left screen edge: skip rounded-left mask & border.
+    a_nv.findproperty(MN_MANAGER).getproperty(MN_MANAGER).getproperty(MN_PEEK).getproperty(MN_IN_BATTLE).emit(b"\x76").branch(0x11, "nv_skip")
     # 1) Unparented local-space rounded-left mask sprite on this.layer (r=11, y=10.4..111.8)
     a_nv.findpropstrict(MN_SPRITE).constructprop(MN_SPRITE, 0).coerce(MN_SPRITE).setlocal(7)
     a_nv.findpropstrict(MN_SHAPE).constructprop(MN_SHAPE, 0).coerce(MN_SHAPE).setlocal(8)
