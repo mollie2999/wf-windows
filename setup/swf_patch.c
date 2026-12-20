@@ -2042,6 +2042,44 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         memset(b->code + 28, 0x02, 54 - 28); /* nop */
     }
 
+    /* 32. Prevent pausing/slowing down when the window loses focus:
+     *     - devConfig.iinit (#4792): set disableApplicationDeactivate = true
+     *     - Activity.application_deactivate (#28006) & application_activate (#28007):
+     *       return immediately so focus changes don't toggle marker files, call
+     *       KGSESSION_PAUSE/RESUME, or trigger ClockInput verification. */
+    {
+        static const uint8_t pat_deact[7] = { 0x5E, 0xEF, 0x35, 0x27, 0x68, 0xEF, 0x35 };
+        size_t off = 0;
+        b = abc_find_body(&ctx, 4792);
+        if (!b || !find_unique_pattern(b->code, b->code_len, pat_deact, sizeof(pat_deact),
+                                       &off, "disableApplicationDeactivate", err, err_cap)) {
+            if (!b) set_err(err, err_cap, "method #4792 not found for disableApplicationDeactivate");
+            goto cleanup;
+        }
+        b->code[off + 3] = 0x26; /* pushtrue */
+    }
+    {
+        const uint32_t act_mids[2] = { 28006, 28007 };
+        for (int i = 0; i < 2; i++) {
+            uint8_t *nc;
+            b = abc_find_body(&ctx, act_mids[i]);
+            if (!b || b->ec != 0 || b->code_len < 3 ||
+                b->code[0] != 0xD0 || b->code[1] != 0x30 ||
+                b->code[b->code_len - 1] != 0x47) {
+                set_err(err, err_cap, "Activity focus handler signature mismatch");
+                goto cleanup;
+            }
+            nc = (uint8_t *)malloc(1);
+            if (!nc) { set_err(err, err_cap, "OOM"); goto cleanup; }
+            nc[0] = 0x47; /* returnvoid */
+            if (!body_replace_code(b, nc, 1)) {
+                free(nc);
+                set_err(err, err_cap, "OOM");
+                goto cleanup;
+            }
+        }
+    }
+
     /* Rebuild DoABC tag 323 and splice back into SWF */
     {
         buf_t new_abc = {0};
@@ -2155,6 +2193,21 @@ int wf_patch_swf_raw(const uint8_t *src_raw, size_t src_len,
             set_err(err_buf, err_cap, "unexpected SWF header frame rate");
             return 0;
         }
+    }
+
+    /* 6. Keep Starling's SystemUtil.sApplicationActive true on deactivate so
+     *    executeWhenApplicationIsActive calls don't stall while unfocused. */
+    {
+        static const uint8_t sig_sysutil_deact[9] = {
+            0xD0, 0x30, 0x27, 0x5E, 0x03, 0x2B, 0x61, 0x03, 0x47
+        };
+        size_t off = 0;
+        if (!find_unique_pattern(raw, src_len, sig_sysutil_deact, sizeof(sig_sysutil_deact),
+                                 &off, "SystemUtil.onDeactivate", err_buf, err_cap)) {
+            free(raw);
+            return 0;
+        }
+        raw[off + 2] = 0x26; /* pushfalse -> pushtrue */
     }
 
     int ok = patch_widescreen_abc(raw, src_len, out_raw, out_len, err_buf, err_cap);

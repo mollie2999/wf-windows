@@ -1387,6 +1387,26 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
     rec["code"] = rec["code"][:26] + b"\x29\x27" + b"\x02" * (54 - 28) + rec["code"][54:]
     parse_instructions(rec["code"])
 
+    # 32. Prevent pausing/slowing down when the window loses focus:
+    #     - devConfig.iinit (#4792): set disableApplicationDeactivate = true
+    #     - Activity.application_deactivate (#28006) & application_activate (#28007):
+    #       return immediately so focus changes don't toggle marker files, call
+    #       KGSESSION_PAUSE/RESUME, or trigger ClockInput verification.
+    rec = ctx.body_by_mid[4792]
+    pat_deact = bytes.fromhex("5e ef 35 27 68 ef 35")  # findproperty; pushfalse; initproperty disableApplicationDeactivate
+    assert rec["code"].count(pat_deact) == 1, "disableApplicationDeactivate signature mismatch"
+    idx_deact = rec["code"].index(pat_deact)
+    rec["code"] = rec["code"][:idx_deact + 3] + b"\x26" + rec["code"][idx_deact + 4:]
+    parse_instructions(rec["code"])
+
+    for mid_act, label_act in ((28006, "Activity.application_deactivate"), (28007, "Activity.application_activate")):
+        rec = ctx.body_by_mid[mid_act]
+        assert rec["ec"] == 0 and rec["code"][:2] == b"\xd0\x30" and rec["code"][-1:] == b"\x47", (
+            f"{label_act} (#{mid_act}) signature mismatch"
+        )
+        rec["code"] = b"\x47"
+        parse_instructions(rec["code"])
+
     new_abc = ctx.rebuild()
     new_tag_body = abc_prefix + new_abc
     new_tag_hdr = struct.pack("<HI", (82 << 6) | 0x3F, len(new_tag_body))
@@ -1437,6 +1457,13 @@ def main() -> None:
     assert bytes(raw[OFF_STORY_BALLOON:OFF_STORY_BALLOON + len(SIG_STORY_BALLOON)]) == SIG_STORY_BALLOON, "story balloon signature mismatch"
     assert raw.count(SIG_STORY_BALLOON) == 1, "story balloon signature not unique"
     raw[OFF_STORY_BALLOON:OFF_STORY_BALLOON + 26] = b"\x24\x00\x75" + b"\x02" * 23
+
+    # Keep Starling's SystemUtil.sApplicationActive true on deactivate so
+    # executeWhenApplicationIsActive calls don't stall while unfocused.
+    sig_sysutil_deact = bytes.fromhex("d0 30 27 5e 03 2b 61 03 47")
+    assert raw.count(sig_sysutil_deact) == 1, "SystemUtil.onDeactivate signature mismatch"
+    idx_su = raw.index(sig_sysutil_deact)
+    raw[idx_su + 2] = 0x26  # pushfalse -> pushtrue
 
     # Widescreen UI & background patches inside DoABC boot_ffc6
     patched_raw = patch_widescreen_abc(raw, float(target_fps))
