@@ -44,6 +44,7 @@ enum {
 #define ID_SDK_BROWSE     312
 #define ID_SDK_DOWNLOAD   313
 
+#define ID_SRV_MEGA       320
 #define ID_SRV_MULTI      321
 #define ID_SRV_CUSTOM     322
 #define ID_SRV_LOCAL      323
@@ -83,6 +84,8 @@ enum {
 #define WM_APP_AIR_DONE   (WM_APP + 5)
 #define WM_APP_SP_DONE    (WM_APP + 6)
 
+#define DEFAULT_MEGA_SERVER  L"http://wafuri.duckdns.org:8000"
+#define DEFAULT_MEGA_CDN     L"http://wafuri.duckdns.org:8000/patch/Live/2.0.0"
 #define DEFAULT_MULTI_SERVER L"https://dns.worldfp.com"
 #define DEFAULT_MULTI_CDN    L"https://dns.worldfp.com/patch/Live/2.0.0"
 #define DEFAULT_LOCAL_SERVER L"http://127.0.0.1:8000"
@@ -144,7 +147,7 @@ static wchar_t g_last_out_dir[MAX_PATH];
 static wchar_t g_dl_target_dir[MAX_PATH];
 
 static int g_page = PAGE_APK;
-static int g_srv_mode = 0;  /* 0=multiplayer, 1=custom, 2=local */
+static int g_srv_mode = 0;  /* 0=megaflipped, 1=multiplayer, 2=custom, 3=local */
 static int g_busy = 0;      /* 0=idle, 1=air_dl, 2=sp_dl, 3=build */
 static int g_build_done = 0;
 static int g_sp_dir_touched = 0;
@@ -159,7 +162,7 @@ static HANDLE g_worker = NULL;
 static HWND g_hWnd, g_hHdrTitle, g_hHdrSub;
 static HWND g_hApk, g_hOut;
 static HWND g_hSdk, g_hSdkBrowse, g_hSdkDl, g_hSdkStatus, g_hSdkProg;
-static HWND g_hSrvMulti, g_hSrvCustom, g_hSrvLocal, g_hCustomSrvUrl, g_hCustomCdnUrl;
+static HWND g_hSrvMega, g_hSrvMulti, g_hSrvCustom, g_hSrvLocal, g_hCustomSrvUrl, g_hCustomCdnUrl;
 static HWND g_hSpDir, g_hSpBrowse, g_hSpStatus, g_hSpDl, g_hSpProg;
 static HWND g_hSrvUrl, g_hCdnUrl, g_hDlCdn, g_hCdnDir, g_hCdnBrowse, g_hDriveUrl;
 static HWND g_hSummary, g_hStatus, g_hProgress, g_hLog;
@@ -1141,7 +1144,7 @@ static void sync_local_defaults(void) {
 }
 
 static void update_custom_server_controls(void) {
-    int custom = (g_srv_mode == 1);
+    int custom = (g_srv_mode == 2);
     int idle = (g_busy == 0);
     EnableWindow(g_hCustomSrvUrl, custom && idle);
     EnableWindow(g_hCustomCdnUrl, custom && idle);
@@ -1169,19 +1172,23 @@ static void update_install_summary(void) {
     apk_name = apk_name ? (apk_name + 1) : apk;
 
     int dl_cdn = 0;
-    const wchar_t *mode_label = L"Multiplayer";
-    const wchar_t *cdn_label = L"Auto (from dns.worldfp.com)";
-    if (g_srv_mode == 2) {
+    const wchar_t *mode_label = L"Megaflipped";
+    const wchar_t *cdn_label = L"Auto (from wafuri.duckdns.org)";
+    if (g_srv_mode == 3) {
         mode_label = L"Local Server";
         GetWindowTextW(g_hSrvUrl, srv, 511);
         dl_cdn = (SendMessageW(g_hDlCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
         cdn_label = dl_cdn ? L"Yes (Google Drive)" : L"No";
-    } else if (g_srv_mode == 1) {
+    } else if (g_srv_mode == 2) {
         mode_label = L"Custom Server";
         GetWindowTextW(g_hCustomSrvUrl, srv, 511);
         cdn_label = L"From custom CDN URL";
-    } else {
+    } else if (g_srv_mode == 1) {
+        mode_label = L"Multiplayer";
         wcscpy(srv, DEFAULT_MULTI_SERVER);
+        cdn_label = L"Auto (from dns.worldfp.com)";
+    } else {
+        wcscpy(srv, DEFAULT_MEGA_SERVER);
     }
     wchar_t sum[1024];
     swprintf(sum, sizeof(sum) / sizeof(wchar_t),
@@ -1191,7 +1198,7 @@ static void update_install_summary(void) {
 }
 
 static void update_header_and_buttons(void) {
-    int total = (g_srv_mode == 2) ? 5 : 4;
+    int total = (g_srv_mode == 3) ? 5 : 4;
     int step = 1;
     const wchar_t *title = L"";
     const wchar_t *sub = L"";
@@ -1207,7 +1214,7 @@ static void update_header_and_buttons(void) {
     } else if (g_page == PAGE_SERVER) {
         step = 3;
         title = L"Step %d of %d — Server Mode";
-        sub = L"Connect to the public multiplayer server or run your own local Starpoint server.";
+        sub = L"Choose Megaflipped, dns.worldfp.com, a custom server, or run your own locally.";
     } else if (g_page == PAGE_LOCAL) {
         step = 4;
         title = L"Step %d of %d — Local Server & EN Android CDN";
@@ -1326,19 +1333,23 @@ static void start_install(HWND hwnd) {
         }
         GetWindowTextW(g_hOut, job->out_dir, MAX_PATH - 1);
 
-    if (g_srv_mode == 2) {
+    if (g_srv_mode == 3) {
         GetWindowTextW(g_hSrvUrl, job->server_url, 511);
         GetWindowTextW(g_hCdnUrl, job->cdn_url, 511);
         job->download_cdn = (SendMessageW(g_hDlCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
         GetWindowTextW(g_hCdnDir, job->cdn_dir, MAX_PATH - 1);
         GetWindowTextW(g_hDriveUrl, job->drive_url, 511);
-    } else if (g_srv_mode == 1) {
+    } else if (g_srv_mode == 2) {
         GetWindowTextW(g_hCustomSrvUrl, job->server_url, 511);
         GetWindowTextW(g_hCustomCdnUrl, job->cdn_url, 511);
         job->download_cdn = 0;
-    } else {
+    } else if (g_srv_mode == 1) {
         wcscpy(job->server_url, DEFAULT_MULTI_SERVER);
         wcscpy(job->cdn_url, DEFAULT_MULTI_CDN);
+        job->download_cdn = 0;
+    } else {
+        wcscpy(job->server_url, DEFAULT_MEGA_SERVER);
+        wcscpy(job->cdn_url, DEFAULT_MEGA_CDN);
         job->download_cdn = 0;
     }
 
@@ -1388,11 +1399,12 @@ static void handle_next(HWND hwnd) {
         }
         show_page(PAGE_SERVER);
     } else if (g_page == PAGE_SERVER) {
-        if (SendMessageW(g_hSrvLocal, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 2;
-        else if (SendMessageW(g_hSrvCustom, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 1;
+        if (SendMessageW(g_hSrvLocal, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 3;
+        else if (SendMessageW(g_hSrvCustom, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 2;
+        else if (SendMessageW(g_hSrvMulti, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 1;
         else g_srv_mode = 0;
 
-        if (g_srv_mode == 1) {
+        if (g_srv_mode == 2) {
             wchar_t srv[512] = {0}, cdn[512] = {0};
             GetWindowTextW(g_hCustomSrvUrl, srv, 511);
             GetWindowTextW(g_hCustomCdnUrl, cdn, 511);
@@ -1406,8 +1418,8 @@ static void handle_next(HWND hwnd) {
             }
         }
         g_build_done = 0;
-        /* Skip Local Server & CDN step for both Multiplayer and Custom Server! */
-        show_page((g_srv_mode == 2) ? PAGE_LOCAL : PAGE_INSTALL);
+        /* Skip Local Server & CDN step for Megaflipped, Multiplayer, and Custom Server! */
+        show_page((g_srv_mode == 3) ? PAGE_LOCAL : PAGE_INSTALL);
     } else if (g_page == PAGE_LOCAL) {
         wchar_t srv[512] = {0}, cdn[512] = {0}, cdndir[MAX_PATH] = {0}, drv[512] = {0};
         GetWindowTextW(g_hSrvUrl, srv, 511);
@@ -1437,7 +1449,7 @@ static void handle_back(void) {
     if (g_page == PAGE_AIR) show_page(PAGE_APK);
     else if (g_page == PAGE_SERVER) show_page(PAGE_AIR);
     else if (g_page == PAGE_LOCAL) show_page(PAGE_SERVER);
-    else if (g_page == PAGE_INSTALL) show_page((g_srv_mode == 2) ? PAGE_LOCAL : PAGE_SERVER);
+    else if (g_page == PAGE_INSTALL) show_page((g_srv_mode == 3) ? PAGE_LOCAL : PAGE_SERVER);
 }
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1516,9 +1528,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 refresh_air_status();
             } else if (id == ID_SDK_DOWNLOAD) {
                 start_air_download(hwnd);
-            } else if (id == ID_SRV_MULTI || id == ID_SRV_CUSTOM || id == ID_SRV_LOCAL) {
-                if (SendMessageW(g_hSrvLocal, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 2;
-                else if (SendMessageW(g_hSrvCustom, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 1;
+            } else if (id == ID_SRV_MEGA || id == ID_SRV_MULTI || id == ID_SRV_CUSTOM || id == ID_SRV_LOCAL) {
+                if (SendMessageW(g_hSrvLocal, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 3;
+                else if (SendMessageW(g_hSrvCustom, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 2;
+                else if (SendMessageW(g_hSrvMulti, BM_GETCHECK, 0, 0) == BST_CHECKED) g_srv_mode = 1;
                 else g_srv_mode = 0;
                 update_custom_server_controls();
                 update_header_and_buttons();
@@ -1680,31 +1693,38 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     SendMessageW(g_hSdkProg, PBM_SETRANGE, 0, MAKELPARAM(0, 1000));
 
     /* PAGE 2: Server Mode */
+    g_hSrvMega = add_ctrl(PAGE_SERVER, g_hWnd, fontBold, L"BUTTON",
+                          L"Connect to Megaflipped (wafuri.duckdns.org:8000)",
+                          BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, x, 86, cw, 22, ID_SRV_MEGA);
+    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC",
+             L"Community Reflipped server (2x accelerated pacing, unlimited stamina). Skips local setup.",
+             0, 0, x + 24, 109, cw - 24, 20, 0);
+
     g_hSrvMulti = add_ctrl(PAGE_SERVER, g_hWnd, fontBold, L"BUTTON",
                            L"Connect to multiplayer server (dns.worldfp.com)",
-                           BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0, x, 92, cw, 24, ID_SRV_MULTI);
+                           BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 140, cw, 22, ID_SRV_MULTI);
     add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC",
-             L"Recommended. Game downloads assets automatically — skips local server & CDN step.",
-             0, 0, x + 24, 118, cw - 24, 22, 0);
+             L"Game downloads assets automatically — skips local server & CDN step.",
+             0, 0, x + 24, 163, cw - 24, 20, 0);
 
     g_hSrvCustom = add_ctrl(PAGE_SERVER, g_hWnd, fontBold, L"BUTTON",
-                            L"Custom server (e.g. megaflipped or another private server)",
-                            BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 158, cw, 24, ID_SRV_CUSTOM);
-    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC", L"Server URL:", 0, 0, x + 24, 190, 82, 20, 0);
-    g_hCustomSrvUrl = add_ctrl(PAGE_SERVER, g_hWnd, font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 108, 186, cw - 108, 24, ID_CUSTOM_SRV_URL);
-    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC", L"CDN URL:", 0, 0, x + 24, 222, 82, 20, 0);
-    g_hCustomCdnUrl = add_ctrl(PAGE_SERVER, g_hWnd, font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 108, 218, cw - 108, 24, ID_CUSTOM_CDN_URL);
+                            L"Custom server (another private server)",
+                            BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 194, cw, 22, ID_SRV_CUSTOM);
+    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC", L"Server URL:", 0, 0, x + 24, 224, 82, 20, 0);
+    g_hCustomSrvUrl = add_ctrl(PAGE_SERVER, g_hWnd, font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 108, 220, cw - 108, 24, ID_CUSTOM_SRV_URL);
+    add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC", L"CDN URL:", 0, 0, x + 24, 254, 82, 20, 0);
+    g_hCustomCdnUrl = add_ctrl(PAGE_SERVER, g_hWnd, font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, x + 108, 250, cw - 108, 24, ID_CUSTOM_CDN_URL);
     add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC",
              L"CDN URL auto-fills as <Server URL>/patch/Live/2.0.0 — edit if your server uses another path.",
-             0, 0, x + 108, 246, cw - 108, 20, 0);
+             0, 0, x + 108, 278, cw - 108, 20, 0);
 
     g_hSrvLocal = add_ctrl(PAGE_SERVER, g_hWnd, fontBold, L"BUTTON",
                            L"Run locally (http://127.0.0.1:8000)",
-                           BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 286, cw, 24, ID_SRV_LOCAL);
+                           BS_AUTORADIOBUTTON | WS_TABSTOP, 0, x, 310, cw, 22, ID_SRV_LOCAL);
     add_ctrl(PAGE_SERVER, g_hWnd, font, L"STATIC",
              L"Self-host Starpoint on your PC. Next step lets you download Starpoint and the\r\n"
              L"EN Android CDN from Google Drive.",
-             0, 0, x + 24, 312, cw - 24, 40, 0);
+             0, 0, x + 24, 334, cw - 24, 38, 0);
 
     /* PAGE 3: Local Server & EN Android CDN (skipped for multiplayer!) */
     add_ctrl(PAGE_LOCAL, g_hWnd, fontBold, L"STATIC", L"Starpoint Server (mollie2999/starpoint)", 0, 0, x, 84, cw, 20, 0);
@@ -1758,7 +1778,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     swprintf(def_sdk, sizeof(def_sdk) / sizeof(wchar_t), L"%ls\\air-51.0.1.3", g_exe_dir);
     if (air_sdk_is_valid(def_sdk)) SetWindowTextW(g_hSdk, def_sdk);
 
-    SendMessageW(g_hSrvMulti, BM_SETCHECK, BST_CHECKED, 0);
+    SendMessageW(g_hSrvMega, BM_SETCHECK, BST_CHECKED, 0);
     SendMessageW(g_hDlCdn, BM_SETCHECK, BST_CHECKED, 0);
     g_srv_mode = 0;
     update_custom_server_controls();

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "mods.h"
+#include "reflipped.h"
 #include "theme.h"
 
 #define DEF_SERVER_URL "http://127.0.0.1:8000"
@@ -52,6 +53,7 @@
 #define ID_CDN_URL         141
 #define ID_SERVER_RESET    142
 #define ID_PORTABLE_CDN    143
+#define ID_REFLIPPED_ACCT  144
 
 typedef struct {
     const wchar_t *label;
@@ -857,22 +859,37 @@ static void paint_server_page(HWND hwnd, HDC hdc) {
     RECT sub = { pad, wf_sc(44, g_dpi), pad + cw, wf_sc(62, g_dpi) };
     DrawTextW(hdc, L"Connection endpoints and local game data folder.", -1, &sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    /* Card 1: Starpoint Server */
-    wf_draw_card(hdc, pad, wf_sc(68, g_dpi), cw, wf_sc(172, g_dpi), g_dpi);
+    /* Card 1: Server Endpoints */
+    wf_draw_card(hdc, pad, wf_sc(66, g_dpi), cw, wf_sc(138, g_dpi), g_dpi);
     SelectObject(hdc, g_font_bold);
     SetTextColor(hdc, WF_CLR_TEXT);
-    RECT c1t = { lx, wf_sc(78, g_dpi), pad + cw - wf_sc(16, g_dpi), wf_sc(98, g_dpi) };
-    DrawTextW(hdc, L"Starpoint Server", -1, &c1t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT c1t = { lx, wf_sc(74, g_dpi), pad + cw - wf_sc(128, g_dpi), wf_sc(92, g_dpi) };
+    DrawTextW(hdc, L"Server Endpoints", -1, &c1t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     wf_draw_input_box(hdc, g_hServer, hwnd, g_dpi, WF_CLR_INPUT_BDR);
     wf_draw_input_box(hdc, g_hCdn, hwnd, g_dpi, WF_CLR_INPUT_BDR);
 
-    /* Card 2: Storage */
-    wf_draw_card(hdc, pad, wf_sc(254, g_dpi), cw, wf_sc(108, g_dpi), g_dpi);
+    /* Card 2: Reflipped / Megaflipped Account & Save */
+    wf_draw_card(hdc, pad, wf_sc(214, g_dpi), cw, wf_sc(68, g_dpi), g_dpi);
     SelectObject(hdc, g_font_bold);
     SetTextColor(hdc, WF_CLR_TEXT);
-    RECT c2t = { lx, wf_sc(264, g_dpi), pad + cw - wf_sc(16, g_dpi), wf_sc(284, g_dpi) };
-    DrawTextW(hdc, L"Game Data Storage", -1, &c2t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT c2t = { lx, wf_sc(224, g_dpi), pad + cw - wf_sc(156, g_dpi), wf_sc(242, g_dpi) };
+    DrawTextW(hdc, L"Reflipped Account & Save", -1, &c2t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    wchar_t rf_status[160] = {0};
+    int rf_signed_in = 0;
+    reflipped_get_status_summary(g_ini_path, rf_status, 160, &rf_signed_in);
+    SelectObject(hdc, g_font_small);
+    SetTextColor(hdc, rf_signed_in ? WF_CLR_GREEN : WF_CLR_MUTED);
+    RECT c2s = { lx, wf_sc(248, g_dpi), pad + cw - wf_sc(156, g_dpi), wf_sc(268, g_dpi) };
+    DrawTextW(hdc, rf_status, -1, &c2s, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+    /* Card 3: Storage */
+    wf_draw_card(hdc, pad, wf_sc(292, g_dpi), cw, wf_sc(76, g_dpi), g_dpi);
+    SelectObject(hdc, g_font_bold);
+    SetTextColor(hdc, WF_CLR_TEXT);
+    RECT c3t = { lx, wf_sc(300, g_dpi), pad + cw - wf_sc(16, g_dpi), wf_sc(318, g_dpi) };
+    DrawTextW(hdc, L"Game Data Storage", -1, &c3t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, of);
 }
@@ -1052,6 +1069,28 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 set_edit_utf8(g_hServer, DEF_SERVER_URL);
                 set_edit_utf8(g_hCdn, DEF_CDN_URL);
                 g_updating = 0;
+                sync_summaries();
+            } else if (id == ID_REFLIPPED_ACCT) {
+                char cur_srv[512] = "", new_srv[512] = "", new_cdn[512] = "";
+                get_edit_utf8(g_hServer, cur_srv, sizeof(cur_srv));
+                int changed = reflipped_show_dialog(
+                    hwnd, cur_srv, g_ini_path, g_dpi,
+                    g_font, g_font_bold, g_font_small, g_font_title,
+                    g_br_bg, g_br_card,
+                    new_srv, sizeof(new_srv), new_cdn, sizeof(new_cdn)
+                );
+                if (new_srv[0]) {
+                    g_updating = 1;
+                    set_edit_utf8(g_hServer, new_srv);
+                    if (new_cdn[0]) set_edit_utf8(g_hCdn, new_cdn);
+                    g_updating = 0;
+                    ini_set("starpoint", "server_url", new_srv);
+                    if (new_cdn[0]) ini_set("starpoint", "cdn_url", new_cdn);
+                    changed = 1;
+                }
+                if (changed && g_hPages[TAB_SERVER]) {
+                    InvalidateRect(g_hPages[TAB_SERVER], NULL, TRUE);
+                }
                 sync_summaries();
             } else if (id == ID_LAUNCH) {
                 do_launch(hwnd);
@@ -1286,31 +1325,35 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     /* ---------- Page 3: Server ---------- */
     g_hPages[TAB_SERVER] = create_page(hInst, TAB_SERVER, px, 0, pw, ph);
     int sw_in = cw - wf_sc(32, g_dpi);
-    add_ctrl(g_hPages[TAB_SERVER], g_font_small, L"STATIC", L"Server URL",
-             0, 0, lx, wf_sc(103, g_dpi), sw_in, wf_sc(18, g_dpi), 0);
-    g_hServer = add_ctrl(g_hPages[TAB_SERVER], g_font, L"EDIT", L"",
-                         ES_AUTOHSCROLL | WS_TABSTOP, 0,
-                         lx + inset, wf_sc(127, g_dpi), sw_in - inset * 2, eh, ID_SERVER_URL);
-
-    add_ctrl(g_hPages[TAB_SERVER], g_font_small, L"STATIC", L"CDN URL",
-             0, 0, lx, wf_sc(157, g_dpi), sw_in, wf_sc(18, g_dpi), 0);
-    g_hCdn = add_ctrl(g_hPages[TAB_SERVER], g_font, L"EDIT", L"",
-                      ES_AUTOHSCROLL | WS_TABSTOP, 0,
-                      lx + inset, wf_sc(181, g_dpi), sw_in - inset * 2, eh, ID_CDN_URL);
-
     HWND hReset = add_ctrl(g_hPages[TAB_SERVER], g_font_small_bold, L"BUTTON", L"Reset Defaults",
                            BS_OWNERDRAW | WS_TABSTOP, 0,
-                           lx + sw_in - wf_sc(102, g_dpi), wf_sc(209, g_dpi), wf_sc(102, g_dpi), wf_sc(23, g_dpi), ID_SERVER_RESET);
+                           lx + sw_in - wf_sc(102, g_dpi), wf_sc(73, g_dpi), wf_sc(102, g_dpi), wf_sc(20, g_dpi), ID_SERVER_RESET);
     wf_attach_hover(hReset, WF_BTN_LINK);
+
+    add_ctrl(g_hPages[TAB_SERVER], g_font_small, L"STATIC", L"Server URL",
+             0, 0, lx, wf_sc(96, g_dpi), sw_in, wf_sc(16, g_dpi), 0);
+    g_hServer = add_ctrl(g_hPages[TAB_SERVER], g_font, L"EDIT", L"",
+                         ES_AUTOHSCROLL | WS_TABSTOP, 0,
+                         lx + inset, wf_sc(117, g_dpi), sw_in - inset * 2, eh, ID_SERVER_URL);
+
+    add_ctrl(g_hPages[TAB_SERVER], g_font_small, L"STATIC", L"CDN URL",
+             0, 0, lx, wf_sc(145, g_dpi), sw_in, wf_sc(16, g_dpi), 0);
+    g_hCdn = add_ctrl(g_hPages[TAB_SERVER], g_font, L"EDIT", L"",
+                      ES_AUTOHSCROLL | WS_TABSTOP, 0,
+                      lx + inset, wf_sc(166, g_dpi), sw_in - inset * 2, eh, ID_CDN_URL);
+
+    HWND hRfAcct = add_ctrl(g_hPages[TAB_SERVER], g_font_small_bold, L"BUTTON", L"Account / Save...",
+                            BS_OWNERDRAW | WS_TABSTOP, 0,
+                            lx + sw_in - wf_sc(126, g_dpi), wf_sc(233, g_dpi), wf_sc(126, g_dpi), wf_sc(30, g_dpi), ID_REFLIPPED_ACCT);
+    wf_attach_hover(hRfAcct, WF_BTN_SOFT_ACCENT);
 
     g_hPortableCdn = add_ctrl(g_hPages[TAB_SERVER], g_font, L"BUTTON",
                               L"Store game data next to WorldFlipper.exe (portable)",
                               BS_AUTOCHECKBOX | WS_TABSTOP, 0,
-                              lx, wf_sc(290, g_dpi), sw_in, wf_sc(22, g_dpi), ID_PORTABLE_CDN);
+                              lx, wf_sc(321, g_dpi), sw_in, wf_sc(20, g_dpi), ID_PORTABLE_CDN);
     add_ctrl(g_hPages[TAB_SERVER], g_font_small, L"STATIC",
-             L"Uses a folder junction to keep downloaded assets in .\\asset_download\r\n"
-             L"instead of %APPDATA%. Leave unchecked for the default location.",
-             0, 0, lx + wf_sc(20, g_dpi), wf_sc(316, g_dpi), sw_in - wf_sc(20, g_dpi), wf_sc(36, g_dpi), 0);
+             L"Uses a folder junction in .\\asset_download instead of %APPDATA%.",
+             0, 0, lx + wf_sc(20, g_dpi), wf_sc(344, g_dpi), sw_in - wf_sc(20, g_dpi), wf_sc(18, g_dpi), 0);
 
     /* ---------- Bottom Action Bar ---------- */
     int fy = g_win_h - g_footer_h;

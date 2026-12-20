@@ -1,0 +1,38 @@
+name: Build Setup Kit Preview
+
+on:
+  push:
+    branches:
+      - "megaflipped-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 & zip tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zip unzip
+
+      - name: Build asset-free WorldFlipper-Setup-Kit.zip
+        run: |
+          DIST_ROOT="${{ github.workspace }}/dist" ./scripts/build-setup-kit.sh
+          if unzip -l dist/WorldFlipper-Setup-Kit.zip | grep -qiE '\.(swf|apk|ico|png|ane)$'; then
+            echo "ERROR: Unexpected game asset found in setup kit!" >&2
+            exit 1
+          fi
+          ls -lh dist/WorldFlipper-Setup-Kit.zip
+
+      - name: Upload preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WorldFlipper-Setup-Kit-preview
+          path: dist/WorldFlipper-Setup-Kit.zip
+          retention-days: 14
