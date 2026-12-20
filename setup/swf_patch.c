@@ -1972,6 +1972,51 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         }
     }
 
+    /* 29. Unlock UpdateTransmission.applyFrameRate (#44500) to 240.0 FPS.
+     *     Top.frame (#27699) already uses a getTimer()-based 60 Hz fixed-timestep accumulator. */
+    {
+        b = abc_find_body(&ctx, 44500);
+        if (!b || b->ec != 0 || b->code_len < 62 ||
+            b->code[0] != 0xD0 || b->code[1] != 0x30 ||
+            b->code[60] != 0x60 || b->code[b->code_len - 1] != 0x47) {
+            set_err(err, err_cap, "UpdateTransmission.applyFrameRate signature mismatch");
+            goto cleanup;
+        }
+        asm_free(&a); asm_init(&a, &ctx);
+        a_pushdbl(&a, 240.0);
+        a_setlocal(&a, 1);
+        if (!asm_finish(&a)) { set_err(err, err_cap, "assembler error patching #44500"); goto cleanup; }
+        {
+            size_t tail_len = b->code_len - 60;
+            size_t new_len = 2 + a.code.len + tail_len;
+            uint8_t *nc = (uint8_t *)malloc(new_len);
+            if (!nc) { set_err(err, err_cap, "OOM"); goto cleanup; }
+            memcpy(nc, b->code, 2);
+            memcpy(nc + 2, a.code.data, a.code.len);
+            memcpy(nc + 2 + a.code.len, b->code + 60, tail_len);
+            if (!body_replace_code(b, nc, new_len)) {
+                free(nc);
+                set_err(err, err_cap, "OOM");
+                goto cleanup;
+            }
+        }
+        if (b->ms < 2) b->ms = 2;
+    }
+
+    /* 30. Disable Starling.skipUnchangedFrames (#44844) so Starling presents every frame
+     *     at 240 FPS instead of skipping frames between Top.frame's 60 Hz logic ticks. */
+    {
+        static const uint8_t pat_skip[5] = { 0x26, 0x68, 0xD4, 0xA9, 0x02 };
+        size_t off = 0;
+        b = abc_find_body(&ctx, 44844);
+        if (!b || !find_unique_pattern(b->code, b->code_len, pat_skip, sizeof(pat_skip),
+                                       &off, "skipUnchangedFrames", err, err_cap)) {
+            if (!b) set_err(err, err_cap, "method #44844 not found for skipUnchangedFrames");
+            goto cleanup;
+        }
+        b->code[off] = 0x27; /* pushfalse */
+    }
+
     /* Rebuild DoABC tag 323 and splice back into SWF */
     {
         buf_t new_abc = {0};
@@ -2072,6 +2117,20 @@ int wf_patch_swf_raw(const uint8_t *src_raw, size_t src_len,
     /* 4. Center story dialogue balloon offset */
     raw[off_story_balloon] = 0x24; raw[off_story_balloon + 1] = 0x00; raw[off_story_balloon + 2] = 0x75;
     memset(raw + off_story_balloon + 3, 0x02, 23);
+
+    /* 5. Unlock SWF header FrameRate (8.8 fixed point) from 60.0 to 240.0 FPS */
+    {
+        uint32_t nbits = raw[8] >> 3;
+        size_t fps_off = 8 + (5 + nbits * 4 + 7) / 8;
+        if (fps_off + 2 <= src_len && raw[fps_off] == 0x00 && raw[fps_off + 1] == 0x3C) {
+            raw[fps_off] = 0x00;
+            raw[fps_off + 1] = 0xF0;
+        } else {
+            free(raw);
+            set_err(err_buf, err_cap, "unexpected SWF header frame rate");
+            return 0;
+        }
+    }
 
     int ok = patch_widescreen_abc(raw, src_len, out_raw, out_len, err_buf, err_cap);
     free(raw);

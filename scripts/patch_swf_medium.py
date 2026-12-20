@@ -504,7 +504,7 @@ def find_pattern(code: bytes, pat: bytes, label: str) -> int:
     return idx
 
 
-def patch_widescreen_abc(raw: bytearray) -> bytes:
+def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
     # Locate DoABC tag 323 ("boot_ffc6")
     nbits = raw[8] >> 3
     rect_bytes = (5 + nbits * 4 + 7) // 8
@@ -1349,6 +1349,30 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
         rec["code"] = splice_and_relocate(rec["code"], off, len(pat_blur), a.build())
         rec["ms"] = max(rec["ms"], 6)
 
+    # 29. Unlock UpdateTransmission.applyFrameRate (#44500) to target_fps (default 240.0).
+    #     Top.frame (#27699) already uses a getTimer()-based 60 Hz fixed-timestep accumulator,
+    #     so raising stage.frameRate unlocks rendering/input/Starling without speeding up gameplay.
+    rec = ctx.body_by_mid[44500]
+    assert rec["ec"] == 0
+    assert rec["code"][:2] == b"\xd0\x30" and rec["code"][60:61] == b"\x60" and rec["code"][-1:] == b"\x47", (
+        "UpdateTransmission.applyFrameRate signature mismatch"
+    )
+    a = Asm(ctx)
+    a.pushdbl_val(float(target_fps)).setlocal(1)
+    rec["code"] = rec["code"][:2] + a.build() + rec["code"][60:]
+    # Verify resulting instruction stream parses cleanly
+    parse_instructions(rec["code"])
+    rec["ms"] = max(rec["ms"], 2)
+
+    # 30. Disable Starling.skipUnchangedFrames (#44844) so Starling presents every frame
+    #     at target_fps instead of skipping the 3/4 frames between Top.frame's 60 Hz logic ticks.
+    rec = ctx.body_by_mid[44844]
+    pat_skip = b"\x26\x68\xd4\xa9\x02"  # pushtrue; initproperty skipUnchangedFrames
+    assert rec["code"].count(pat_skip) == 1, "skipUnchangedFrames signature mismatch"
+    idx_skip = rec["code"].index(pat_skip)
+    rec["code"] = rec["code"][:idx_skip] + b"\x27" + rec["code"][idx_skip + 1:]
+    parse_instructions(rec["code"])
+
     new_abc = ctx.rebuild()
     new_tag_body = abc_prefix + new_abc
     new_tag_hdr = struct.pack("<HI", (82 << 6) | 0x3F, len(new_tag_body))
@@ -1358,12 +1382,26 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        sys.exit("usage: patch_swf_medium.py <src.swf> <dst.swf>")
-    src, dst = sys.argv[1], sys.argv[2]
+    args = sys.argv[1:]
+    target_fps = 240
+    if len(args) == 4 and args[2] == "--fps":
+        target_fps = int(args[3])
+        args = args[:2]
+    elif len(args) != 2:
+        sys.exit("usage: patch_swf_medium.py <src.swf> <dst.swf> [--fps <30..255>]")
+    if not (30 <= target_fps <= 255):
+        sys.exit("ERROR: --fps must be between 30 and 255 (SWF 8.8 fixed-point limit)")
+    src, dst = args[0], args[1]
     data = open(src, "rb").read()
     assert data[:3] == b"CWS", "Expected CWS-compressed SWF"
     raw = bytearray(data[:8] + zlib.decompress(data[8:]))
+
+    # Unlock SWF header FrameRate (8.8 fixed point right after RECT)
+    nbits = raw[8] >> 3
+    fps_off = 8 + (5 + nbits * 4 + 7) // 8
+    orig_fps = struct.unpack_from("<H", raw, fps_off)[0] / 256.0
+    assert orig_fps == 60.0, f"Unexpected SWF header fps: {orig_fps}"
+    struct.pack_into("<H", raw, fps_off, target_fps * 256)
 
     # Original 4 fixed-offset patches
     if bytes(raw[OFF_SCALE:OFF_SCALE + len(SIG_SCALE)]) != SIG_SCALE:
@@ -1387,12 +1425,12 @@ def main() -> None:
     raw[OFF_STORY_BALLOON:OFF_STORY_BALLOON + 26] = b"\x24\x00\x75" + b"\x02" * 23
 
     # Widescreen UI & background patches inside DoABC boot_ffc6
-    patched_raw = patch_widescreen_abc(raw)
+    patched_raw = patch_widescreen_abc(raw, float(target_fps))
 
     out = patched_raw[:8] + zlib.compress(patched_raw[8:], level=6)
     assert struct.unpack_from("<I", out, 4)[0] == len(patched_raw)
     open(dst, "wb").write(out)
-    print(f"Patched Medium + widescreen no-swap + story centering + 11 widescreen UI fixes: {dst} ({len(out)} bytes, raw {len(patched_raw)} bytes)")
+    print(f"Patched Medium + widescreen + BlurFilter + {target_fps} FPS unlock: {dst} ({len(out)} bytes, raw {len(patched_raw)} bytes)")
 
 
 if __name__ == "__main__":
