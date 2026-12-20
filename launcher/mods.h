@@ -9,9 +9,20 @@
 #endif
 #include <windows.h>
 
+typedef void (*mods_change_cb_t)(void *userdata);
+
 void mods_init(const wchar_t *exe_dir);
-void mods_get_summary(int portable_cdn, wchar_t *out_btn, size_t btn_cap, wchar_t *out_status, size_t status_cap);
-void mods_open_dialog(HWND parent, int portable_cdn);
+void mods_get_counts(int *out_enabled, int *out_total);
+void mods_get_summary(int portable_cdn, wchar_t *out_short, size_t short_cap, wchar_t *out_status, size_t status_cap);
+int  mods_needs_apply(int portable_cdn);
 int  mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, int *out_deferred);
+
+HWND mods_create_panel(HWND parent, HINSTANCE hInst, int x, int y, int w, int h,
+                       int portable_cdn, int dpi,
+                       HFONT font, HFONT fontBold, HFONT fontSmall, HFONT fontTitle,
+                       HBRUSH hBgBrush, HBRUSH hCardBrush,
+                       mods_change_cb_t on_change, void *userdata);
+void mods_panel_set_portable(HWND panel, int portable_cdn);
+void mods_panel_refresh(HWND panel);
 
 #endif

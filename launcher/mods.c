@@ -17,6 +17,7 @@
 #include <wchar.h>
 #include "miniz.h"
 #include "mods.h"
+#include "theme.h"
 
 #define IDC_MOD_LIST     201
 #define IDC_MOD_ADD      202
@@ -27,7 +28,9 @@
 #define IDC_MOD_VANILLA  207
 #define IDC_MOD_STATUS   208
 #define IDC_MOD_APPLY    209
-#define IDC_MOD_CANCEL   210
+#define IDC_MOD_TITLE    210
+#define IDC_MOD_DESC     211
+#define IDC_MOD_HINT     212
 
 typedef struct {
     wchar_t name[260];
@@ -68,16 +71,33 @@ typedef struct {
 
 typedef struct {
     int portable_cdn;
+    int dpi;
+    int w;
+    int h;
+    int list_x, list_y, list_w, list_h;
+    int card_x, card_y, card_w, card_h;
+    int bar_x, bar_y, bar_w, bar_h;
     mod_list_t list;
-    HWND hDlg;
+    HWND hPanel;
     HWND hList;
     HWND hStatus;
+    HWND hRemove;
+    HWND hUp;
+    HWND hDown;
+    HWND hVanilla;
+    HWND hApply;
     HFONT font;
     HFONT fontBold;
+    HFONT fontSmall;
+    HFONT fontTitle;
+    HBRUSH hBgBrush;
+    HBRUSH hCardBrush;
     int loading_list;
-    int done;
-    int result;
-} mod_dlg_ctx_t;
+    int assets_loaded;
+    int needs_apply;
+    mods_change_cb_t on_change;
+    void *userdata;
+} mod_panel_ctx_t;
 
 static wchar_t g_exe_dir[MAX_PATH];
 static wchar_t g_mods_dir[MAX_PATH + 32];
@@ -1053,16 +1073,63 @@ int mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, int
     return 1;
 }
 
-void mods_get_summary(int portable_cdn, wchar_t *out_btn, size_t btn_cap, wchar_t *out_status, size_t status_cap) {
+void mods_get_counts(int *out_enabled, int *out_total) {
     mod_list_t list;
     load_mods_state(&list, NULL, 0);
     int enabled = 0;
     for (size_t i = 0; i < list.count; i++) {
         if (list.items[i].enabled) enabled++;
     }
-    if (out_btn) {
-        if (enabled > 0) swprintf(out_btn, btn_cap, L"Mods (%d active)...", enabled);
-        else swprintf(out_btn, btn_cap, L"Mods...");
+    if (out_enabled) *out_enabled = enabled;
+    if (out_total) *out_total = (int)list.count;
+    mod_list_free(&list);
+}
+
+int mods_needs_apply(int portable_cdn) {
+    mod_list_t list;
+    mod_meta_t meta;
+    load_mods_state(&list, &meta, 0);
+
+    wchar_t download_dir[MAX_PATH + 128];
+    resolve_download_dir(portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
+    wchar_t base_ver[128];
+    read_base_version(download_dir, base_ver, sizeof(base_ver) / sizeof(wchar_t));
+
+    int enabled_count = 0;
+    for (size_t i = 0; i < list.count; i++) {
+        if (list.items[i].enabled) enabled_count++;
+    }
+    int has_backup = file_exists_w(g_bak_manifest);
+    int dirty = 0;
+
+    if (enabled_count == 0 && !has_backup) {
+        dirty = 0;
+    } else {
+        wchar_t target_sig[64];
+        compute_target_sig(&list, download_dir, base_ver, target_sig, sizeof(target_sig) / sizeof(wchar_t));
+        if (!(meta.applied_sig && wcscmp(meta.applied_sig, target_sig) == 0 &&
+              meta.applied_dir && _wcsicmp(meta.applied_dir, download_dir) == 0 &&
+              (enabled_count == 0 || has_backup))) {
+            dirty = 1;
+        }
+    }
+
+    mod_list_free(&list);
+    mod_meta_free(&meta);
+    return dirty;
+}
+
+void mods_get_summary(int portable_cdn, wchar_t *out_short, size_t short_cap, wchar_t *out_status, size_t status_cap) {
+    mod_list_t list;
+    load_mods_state(&list, NULL, 0);
+    int enabled = 0;
+    for (size_t i = 0; i < list.count; i++) {
+        if (list.items[i].enabled) enabled++;
+    }
+    if (out_short) {
+        if (enabled == 0) swprintf(out_short, short_cap, L"No mods");
+        else if (enabled == 1) swprintf(out_short, short_cap, L"1 mod");
+        else swprintf(out_short, short_cap, L"%d mods", enabled);
     }
     if (out_status) {
         wchar_t download_dir[MAX_PATH + 128];
@@ -1070,11 +1137,13 @@ void mods_get_summary(int portable_cdn, wchar_t *out_btn, size_t btn_cap, wchar_
         wchar_t prod_dir[MAX_PATH + 160];
         swprintf(prod_dir, sizeof(prod_dir) / sizeof(wchar_t), L"%ls\\production", download_dir);
         if (list.count == 0) {
-            swprintf(out_status, status_cap, L"No mods installed (Starpoint .zip archives)");
+            swprintf(out_status, status_cap, L"None installed");
         } else if (!dir_exists_w(prod_dir) && enabled > 0) {
-            swprintf(out_status, status_cap, L"%d/%u enabled (applies after first download)", enabled, (unsigned)list.count);
+            swprintf(out_status, status_cap, L"%d of %u enabled (applies after first download)", enabled, (unsigned)list.count);
+        } else if (enabled == 0) {
+            swprintf(out_status, status_cap, L"%u installed, all disabled", (unsigned)list.count);
         } else {
-            swprintf(out_status, status_cap, L"%d of %u mod(s) enabled", enabled, (unsigned)list.count);
+            swprintf(out_status, status_cap, L"%d of %u enabled", enabled, (unsigned)list.count);
         }
     }
     mod_list_free(&list);
@@ -1090,7 +1159,33 @@ static void format_size_w(uint64_t bytes, wchar_t *out, size_t cap) {
     }
 }
 
-static void refresh_listview(mod_dlg_ctx_t *ctx, int keep_sel) {
+static void persist_list_preserving_meta(const mod_list_t *list) {
+    mod_meta_t meta;
+    load_mods_state(NULL, &meta, 0);
+    save_mods_state(list, &meta);
+    mod_meta_free(&meta);
+}
+
+static void update_panel_buttons(mod_panel_ctx_t *ctx) {
+    int sel = ListView_GetNextItem(ctx->hList, -1, LVNI_SELECTED);
+    int has_sel = (sel >= 0 && (size_t)sel < ctx->list.count);
+    EnableWindow(ctx->hRemove, has_sel);
+    EnableWindow(ctx->hUp, has_sel && sel > 0);
+    EnableWindow(ctx->hDown, has_sel && (size_t)(sel + 1) < ctx->list.count);
+
+    int has_enabled = 0;
+    for (size_t i = 0; i < ctx->list.count; i++) {
+        if (ctx->list.items[i].enabled) { has_enabled = 1; break; }
+    }
+    EnableWindow(ctx->hVanilla, has_enabled || file_exists_w(g_bak_manifest));
+
+    ctx->needs_apply = mods_needs_apply(ctx->portable_cdn);
+    SetPropW(ctx->hApply, L"wf_bst", (HANDLE)(INT_PTR)(ctx->needs_apply ? WF_BTN_SOFT_ACCENT : WF_BTN_SECONDARY));
+    EnableWindow(ctx->hApply, ctx->needs_apply);
+    InvalidateRect(ctx->hApply, NULL, FALSE);
+}
+
+static void refresh_listview(mod_panel_ctx_t *ctx, int keep_sel) {
     ctx->loading_list = 1;
     ListView_DeleteAllItems(ctx->hList);
     for (size_t i = 0; i < ctx->list.count; i++) {
@@ -1103,7 +1198,7 @@ static void refresh_listview(mod_dlg_ctx_t *ctx, int keep_sel) {
 
         wchar_t cnt[32];
         if (ctx->list.items[i].asset_count > 0) {
-            swprintf(cnt, 32, L"%u file(s)", ctx->list.items[i].asset_count);
+            swprintf(cnt, 32, L"%u", ctx->list.items[i].asset_count);
         } else {
             wcscpy(cnt, L"Invalid");
         }
@@ -1119,15 +1214,16 @@ static void refresh_listview(mod_dlg_ctx_t *ctx, int keep_sel) {
         ListView_SetItemState(ctx->hList, keep_sel, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     }
     ctx->loading_list = 0;
+    update_panel_buttons(ctx);
 }
 
-static void sync_checks_from_listview(mod_dlg_ctx_t *ctx) {
+static void sync_checks_from_listview(mod_panel_ctx_t *ctx) {
     for (size_t i = 0; i < ctx->list.count; i++) {
         ctx->list.items[i].enabled = ListView_GetCheckState(ctx->hList, (int)i) ? 1 : 0;
     }
 }
 
-static void update_dlg_status(mod_dlg_ctx_t *ctx, const wchar_t *override_msg) {
+static void update_panel_status(mod_panel_ctx_t *ctx, const wchar_t *override_msg) {
     if (override_msg && override_msg[0]) {
         SetWindowTextW(ctx->hStatus, override_msg);
         return;
@@ -1136,27 +1232,46 @@ static void update_dlg_status(mod_dlg_ctx_t *ctx, const wchar_t *override_msg) {
     resolve_download_dir(ctx->portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
     wchar_t prod_dir[MAX_PATH + 160];
     swprintf(prod_dir, sizeof(prod_dir) / sizeof(wchar_t), L"%ls\\production", download_dir);
-    if (!dir_exists_w(prod_dir)) {
-        SetWindowTextW(ctx->hStatus, L"Game data not downloaded yet — enabled mods apply automatically after first download.");
-    } else {
-        int en = 0;
-        for (size_t i = 0; i < ctx->list.count; i++) {
-            if (ctx->list.items[i].enabled) en++;
-        }
+
+    int en = 0;
+    for (size_t i = 0; i < ctx->list.count; i++) {
+        if (ctx->list.items[i].enabled) en++;
+    }
+
+    if (ctx->list.count == 0) {
+        SetWindowTextW(ctx->hStatus, L"No mods installed. Add Starpoint .zip archives to begin.");
+    } else if (!dir_exists_w(prod_dir) && en > 0) {
         wchar_t msg[256];
-        swprintf(msg, 256, L"Ready — %d of %u mod(s) enabled. Lower rows override higher rows.", en, (unsigned)ctx->list.count);
+        swprintf(msg, 256, L"%d of %u enabled — applies after first download.", en, (unsigned)ctx->list.count);
+        SetWindowTextW(ctx->hStatus, msg);
+    } else if (ctx->needs_apply) {
+        wchar_t msg[256];
+        swprintf(msg, 256, L"%d of %u enabled — pending changes (click Apply or Launch).", en, (unsigned)ctx->list.count);
+        SetWindowTextW(ctx->hStatus, msg);
+    } else if (en == 0) {
+        SetWindowTextW(ctx->hStatus, L"All mods disabled — vanilla assets active.");
+    } else {
+        wchar_t msg[256];
+        swprintf(msg, 256, L"%d of %u enabled — up to date.", en, (unsigned)ctx->list.count);
         SetWindowTextW(ctx->hStatus, msg);
     }
 }
 
-static void add_mod_files(mod_dlg_ctx_t *ctx) {
+static void notify_change(mod_panel_ctx_t *ctx) {
+    if (ctx->on_change) ctx->on_change(ctx->userdata);
+}
+
+static void add_mod_files(mod_panel_ctx_t *ctx) {
     wchar_t *file_buf = (wchar_t *)calloc(32768, sizeof(wchar_t));
     if (!file_buf) return;
+
+    HWND owner = GetParent(ctx->hPanel);
+    if (!owner) owner = ctx->hPanel;
 
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = ctx->hDlg;
+    ofn.hwndOwner = owner;
     ofn.lpstrFilter = L"Starpoint Mod Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = 32768;
@@ -1175,17 +1290,16 @@ static void add_mod_files(mod_dlg_ctx_t *ctx) {
     size_t flen = wcslen(first);
     int added = 0;
     if (file_buf[flen + 1] == L'\0') {
-        /* Single file */
         wchar_t *base = wcsrchr(first, L'\\');
         base = base ? (base + 1) : first;
         uint32_t assets = 0;
         wchar_t err[512] = {0};
         if (!inspect_mod_zip(first, &assets, err, 512)) {
-            MessageBoxW(ctx->hDlg, err, L"Invalid Mod Archive", MB_ICONWARNING);
+            MessageBoxW(owner, err, L"Invalid Mod Archive", MB_ICONWARNING);
         } else {
             wchar_t *dst = join_path_w(g_mods_dir, base);
             if (dst && (!file_exists_w(dst) ||
-                MessageBoxW(ctx->hDlg, L"A mod with this filename already exists. Replace it?", L"Replace Mod", MB_YESNO | MB_ICONQUESTION) == IDYES)) {
+                MessageBoxW(owner, L"A mod with this filename already exists. Replace it?", L"Replace Mod", MB_YESNO | MB_ICONQUESTION) == IDYES)) {
                 if (CopyFileW(first, dst, FALSE)) {
                     WIN32_FILE_ATTRIBUTE_DATA fad;
                     mod_entry_t e;
@@ -1208,13 +1322,12 @@ static void add_mod_files(mod_dlg_ctx_t *ctx) {
                     if (!replaced) mod_list_push(&ctx->list, &e);
                     added++;
                 } else {
-                    MessageBoxW(ctx->hDlg, L"Failed to copy mod file into mods folder.", L"Add Mod", MB_ICONERROR);
+                    MessageBoxW(owner, L"Failed to copy mod file into mods folder.", L"Add Mod", MB_ICONERROR);
                 }
             }
             free(dst);
         }
     } else {
-        /* Multiple files: first is directory, followed by null-separated filenames */
         wchar_t *p = file_buf + flen + 1;
         while (*p) {
             wchar_t *src = join_path_w(first, p);
@@ -1248,7 +1361,7 @@ static void add_mod_files(mod_dlg_ctx_t *ctx) {
             } else if (err[0]) {
                 wchar_t msg[768];
                 swprintf(msg, 768, L"%ls:\n%ls", p, err);
-                MessageBoxW(ctx->hDlg, msg, L"Skipped Invalid Mod", MB_ICONWARNING);
+                MessageBoxW(owner, msg, L"Skipped Invalid Mod", MB_ICONWARNING);
             }
             free(src);
             p += wcslen(p) + 1;
@@ -1257,20 +1370,64 @@ static void add_mod_files(mod_dlg_ctx_t *ctx) {
 
     free(file_buf);
     if (added > 0) {
+        persist_list_preserving_meta(&ctx->list);
         refresh_listview(ctx, (int)ctx->list.count - 1);
-        update_dlg_status(ctx, NULL);
+        update_panel_status(ctx, NULL);
+        notify_change(ctx);
     }
 }
 
-static LRESULT CALLBACK mods_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    mod_dlg_ctx_t *ctx = (mod_dlg_ctx_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+static LRESULT CALLBACK mods_panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    mod_panel_ctx_t *ctx = (mod_panel_ctx_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
         case WM_CREATE: {
             CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
-            ctx = (mod_dlg_ctx_t *)cs->lpCreateParams;
+            ctx = (mod_panel_ctx_t *)cs->lpCreateParams;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)ctx);
-            ctx->hDlg = hwnd;
+            ctx->hPanel = hwnd;
             return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            if (ctx) {
+                wf_fill_rect(hdc, 0, 0, ctx->w, ctx->h, WF_CLR_BG);
+                wf_draw_card(hdc, ctx->card_x, ctx->card_y, ctx->card_w, ctx->card_h, ctx->dpi);
+                /* Subtle divider between ListView and toolbar strip */
+                wf_fill_rect(hdc, ctx->card_x + 1, ctx->bar_y - wf_sc(7, ctx->dpi),
+                             ctx->card_w - 2, 1, WF_CLR_BORDER);
+                /* Clean thin border around ListView */
+                wf_draw_frame(hdc, ctx->hList, hwnd, WF_CLR_BORDER);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC: {
+            if (!ctx) break;
+            HDC hdc = (HDC)wp;
+            HWND ctrl = (HWND)lp;
+            int id = GetDlgCtrlID(ctrl);
+            SetBkMode(hdc, TRANSPARENT);
+            if (id == IDC_MOD_TITLE) {
+                SetTextColor(hdc, WF_CLR_TEXT);
+            } else if (id == IDC_MOD_STATUS) {
+                SetTextColor(hdc, ctx->needs_apply ? WF_CLR_AMBER : WF_CLR_MUTED);
+            } else {
+                SetTextColor(hdc, WF_CLR_MUTED);
+            }
+            return (LRESULT)ctx->hBgBrush;
+        }
+        case WM_DRAWITEM: {
+            if (!ctx) break;
+            const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
+            if (dis->CtlType == ODT_BUTTON) {
+                COLORREF bg = (dis->CtlID == IDC_MOD_APPLY) ? WF_CLR_BG : WF_CLR_CARD;
+                wf_draw_button(dis, ctx->dpi, bg);
+                return TRUE;
+            }
+            break;
         }
         case WM_NOTIFY: {
             if (ctx && !ctx->loading_list) {
@@ -1279,7 +1436,12 @@ static LRESULT CALLBACK mods_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     NMLISTVIEW *lv = (NMLISTVIEW *)lp;
                     if ((lv->uChanged & LVIF_STATE) && ((lv->uNewState ^ lv->uOldState) & LVIS_STATEIMAGEMASK)) {
                         sync_checks_from_listview(ctx);
-                        update_dlg_status(ctx, NULL);
+                        persist_list_preserving_meta(&ctx->list);
+                        update_panel_buttons(ctx);
+                        update_panel_status(ctx, NULL);
+                        notify_change(ctx);
+                    } else if ((lv->uChanged & LVIF_STATE) && ((lv->uNewState ^ lv->uOldState) & LVIS_SELECTED)) {
+                        update_panel_buttons(ctx);
                     }
                 }
             }
@@ -1287,6 +1449,8 @@ static LRESULT CALLBACK mods_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case WM_COMMAND: {
             if (!ctx) return 0;
+            HWND owner = GetParent(hwnd);
+            if (!owner) owner = hwnd;
             int id = LOWORD(wp);
             if (id == IDC_MOD_ADD) {
                 add_mod_files(ctx);
@@ -1296,16 +1460,18 @@ static LRESULT CALLBACK mods_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     sync_checks_from_listview(ctx);
                     wchar_t prompt[384];
                     swprintf(prompt, 384, L"Delete '%ls' from the mods folder?", ctx->list.items[sel].name);
-                    if (MessageBoxW(hwnd, prompt, L"Remove Mod", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                    if (MessageBoxW(owner, prompt, L"Remove Mod", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                         wchar_t *zp = join_path_w(g_mods_dir, ctx->list.items[sel].name);
                         if (zp) { DeleteFileW(zp); free(zp); }
                         for (size_t i = (size_t)sel; i + 1 < ctx->list.count; i++) {
                             ctx->list.items[i] = ctx->list.items[i + 1];
                         }
                         ctx->list.count--;
+                        persist_list_preserving_meta(&ctx->list);
                         int nsel = (ctx->list.count == 0) ? -1 : (sel < (int)ctx->list.count ? sel : (int)ctx->list.count - 1);
                         refresh_listview(ctx, nsel);
-                        update_dlg_status(ctx, NULL);
+                        update_panel_status(ctx, NULL);
+                        notify_change(ctx);
                     }
                 }
             } else if (id == IDC_MOD_UP || id == IDC_MOD_DOWN) {
@@ -1317,179 +1483,219 @@ static LRESULT CALLBACK mods_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         mod_entry_t tmp = ctx->list.items[sel];
                         ctx->list.items[sel] = ctx->list.items[dst];
                         ctx->list.items[dst] = tmp;
+                        persist_list_preserving_meta(&ctx->list);
                         refresh_listview(ctx, dst);
+                        update_panel_status(ctx, NULL);
+                        notify_change(ctx);
                     }
                 }
             } else if (id == IDC_MOD_OPEN) {
                 ensure_dir_recursive_w(g_mods_dir);
-                ShellExecuteW(hwnd, L"open", g_mods_dir, NULL, NULL, SW_SHOWNORMAL);
+                ShellExecuteW(owner, L"open", g_mods_dir, NULL, NULL, SW_SHOWNORMAL);
             } else if (id == IDC_MOD_VANILLA) {
                 sync_checks_from_listview(ctx);
-                if (MessageBoxW(hwnd, L"Disable all mods and restore backed-up vanilla game assets?",
+                if (MessageBoxW(owner, L"Disable all mods and restore backed-up vanilla game assets?",
                                 L"Restore Vanilla", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                     for (size_t i = 0; i < ctx->list.count; i++) ctx->list.items[i].enabled = 0;
-                    refresh_listview(ctx, -1);
-                    mod_meta_t meta;
-                    load_mods_state(NULL, &meta, 0);
-                    save_mods_state(&ctx->list, &meta);
-                    mod_meta_free(&meta);
+                    persist_list_preserving_meta(&ctx->list);
                     wchar_t err[512] = {0};
                     int deferred = 0;
                     if (mods_apply_if_needed(ctx->portable_cdn, err, 512, &deferred)) {
-                        update_dlg_status(ctx, L"All mods disabled — vanilla assets restored.");
+                        refresh_listview(ctx, -1);
+                        update_panel_status(ctx, L"All mods disabled — vanilla assets restored.");
+                        notify_change(ctx);
                     } else {
-                        MessageBoxW(hwnd, err, L"Restore Vanilla Failed", MB_ICONERROR);
+                        refresh_listview(ctx, -1);
+                        MessageBoxW(owner, err, L"Restore Vanilla Failed", MB_ICONERROR);
                     }
                 }
             } else if (id == IDC_MOD_APPLY) {
                 sync_checks_from_listview(ctx);
-                mod_meta_t meta;
-                load_mods_state(NULL, &meta, 0);
-                save_mods_state(&ctx->list, &meta);
-                mod_meta_free(&meta);
+                persist_list_preserving_meta(&ctx->list);
                 wchar_t err[512] = {0};
                 int deferred = 0;
-                update_dlg_status(ctx, L"Applying mods...");
+                update_panel_status(ctx, L"Applying mods...");
                 UpdateWindow(hwnd);
                 if (!mods_apply_if_needed(ctx->portable_cdn, err, 512, &deferred)) {
-                    MessageBoxW(hwnd, err, L"Mod Apply Failed", MB_ICONERROR);
-                    update_dlg_status(ctx, L"Failed to apply mods.");
+                    MessageBoxW(owner, err, L"Mod Apply Failed", MB_ICONERROR);
+                    update_panel_buttons(ctx);
+                    update_panel_status(ctx, L"Failed to apply mods.");
                     return 0;
                 }
+                update_panel_buttons(ctx);
                 if (deferred) {
-                    MessageBoxW(hwnd,
-                                L"Your mod selection has been saved.\n\n"
-                                L"Base game data hasn't been downloaded yet, so enabled mods will be "
-                                L"applied automatically on launch after the initial download completes.",
-                                L"Mods Saved", MB_ICONINFORMATION);
+                    update_panel_status(ctx, L"Saved — will apply automatically after first download.");
+                } else {
+                    update_panel_status(ctx, NULL);
                 }
-                ctx->result = 1;
-                ctx->done = 1;
-                DestroyWindow(hwnd);
-            } else if (id == IDC_MOD_CANCEL) {
-                ctx->result = 0;
-                ctx->done = 1;
-                DestroyWindow(hwnd);
+                notify_change(ctx);
             }
             return 0;
         }
-        case WM_CLOSE:
-            if (ctx) { ctx->done = 1; ctx->result = 0; }
-            DestroyWindow(hwnd);
+        case WM_DESTROY:
+            if (ctx) {
+                mod_list_free(&ctx->list);
+                free(ctx);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static HWND dlg_ctrl(HWND parent, HFONT font, const wchar_t *cls, const wchar_t *text,
-                     DWORD style, DWORD exstyle, int x, int y, int w, int h, int id) {
+static HWND panel_ctrl(HWND parent, HFONT font, const wchar_t *cls, const wchar_t *text,
+                       DWORD style, DWORD exstyle, int x, int y, int w, int h, int id) {
     HWND c = CreateWindowExW(exstyle, cls, text, WS_CHILD | WS_VISIBLE | style,
                              x, y, w, h, parent, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
     if (c && font) SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
     return c;
 }
 
-void mods_open_dialog(HWND parent, int portable_cdn) {
+HWND mods_create_panel(HWND parent, HINSTANCE hInst, int x, int y, int w, int h,
+                       int portable_cdn, int dpi,
+                       HFONT font, HFONT fontBold, HFONT fontSmall, HFONT fontTitle,
+                       HBRUSH hBgBrush, HBRUSH hCardBrush,
+                       mods_change_cb_t on_change, void *userdata) {
     static int class_reg = 0;
-    HINSTANCE hInst = GetModuleHandleW(NULL);
     if (!class_reg) {
         WNDCLASSEXW wc = {0};
         wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = mods_wnd_proc;
+        wc.lpfnWndProc = mods_panel_proc;
         wc.hInstance = hInst;
-        wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
         wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-        wc.lpszClassName = L"WFStarpointModsDlg";
+        wc.hbrBackground = NULL;
+        wc.lpszClassName = L"WFStarpointModsPanel";
         RegisterClassExW(&wc);
         class_reg = 1;
     }
 
     ensure_dir_recursive_w(g_mods_dir);
 
-    mod_dlg_ctx_t ctx;
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.portable_cdn = portable_cdn;
-    load_mods_state(&ctx.list, NULL, 1);
+    mod_panel_ctx_t *ctx = (mod_panel_ctx_t *)calloc(1, sizeof(mod_panel_ctx_t));
+    if (!ctx) return NULL;
+    ctx->portable_cdn = portable_cdn;
+    ctx->dpi = dpi;
+    ctx->w = w;
+    ctx->h = h;
+    ctx->font = font;
+    ctx->fontBold = fontBold;
+    ctx->fontSmall = fontSmall;
+    ctx->fontTitle = fontTitle;
+    ctx->hBgBrush = hBgBrush;
+    ctx->hCardBrush = hCardBrush;
+    ctx->on_change = on_change;
+    ctx->userdata = userdata;
 
-    ctx.font = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                           CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    ctx.fontBold = CreateFontW(-14, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    int pad = wf_sc(24, dpi);
+    int cw = w - pad * 2;
+    ctx->card_x = pad;
+    ctx->card_y = wf_sc(66, dpi);
+    ctx->card_w = cw;
+    ctx->card_h = h - ctx->card_y - wf_sc(56, dpi);
 
-    int dw = 560, dh = 368;
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-    RECT wr = { 0, 0, dw, dh };
-    AdjustWindowRect(&wr, style, FALSE);
-    int ow = wr.right - wr.left, oh = wr.bottom - wr.top;
-    RECT pr;
-    GetWindowRect(parent, &pr);
-    int ox = pr.left + ((pr.right - pr.left) - ow) / 2;
-    int oy = pr.top + ((pr.bottom - pr.top) - oh) / 2;
+    int bar_h = wf_sc(30, dpi);
+    ctx->bar_x = ctx->card_x + wf_sc(10, dpi);
+    ctx->bar_y = ctx->card_y + ctx->card_h - bar_h - wf_sc(9, dpi);
+    ctx->bar_w = ctx->card_w - wf_sc(20, dpi);
+    ctx->bar_h = bar_h;
 
-    HWND dlg = CreateWindowExW(
-        WS_EX_DLGMODALFRAME, L"WFStarpointModsDlg", L"World Flipper - Starpoint Mod Manager",
-        style, ox, oy, ow, oh, parent, NULL, hInst, &ctx
+    ctx->list_x = ctx->card_x + wf_sc(10, dpi);
+    ctx->list_y = ctx->card_y + wf_sc(10, dpi);
+    ctx->list_w = ctx->card_w - wf_sc(20, dpi);
+    ctx->list_h = ctx->bar_y - ctx->list_y - wf_sc(15, dpi);
+
+    HWND panel = CreateWindowExW(
+        0, L"WFStarpointModsPanel", L"",
+        WS_CHILD | WS_CLIPCHILDREN,
+        x, y, w, h, parent, NULL, hInst, ctx
     );
+    if (!panel) { free(ctx); return NULL; }
 
-    int x = 14, y = 12, lw = 398, lh = 224;
-    dlg_ctrl(dlg, ctx.fontBold, L"STATIC", L"Local Mods (Starpoint .zip format)", 0, 0, x, y, dw - 28, 20, 0); y += 22;
-    dlg_ctrl(dlg, ctx.font, L"STATIC",
-             L"Add .zip archives packed with wfax (production/upload/...). Originals are backed up\r\n"
-             L"automatically so unchecking or removing a mod restores vanilla files. Close game first.",
-             0, 0, x, y, dw - 28, 34, 0); y += 38;
+    panel_ctrl(panel, fontTitle, L"STATIC", L"Mods", 0, 0, pad, wf_sc(18, dpi), cw, wf_sc(26, dpi), IDC_MOD_TITLE);
+    panel_ctrl(panel, fontSmall, L"STATIC",
+               L"Starpoint .zip archives (production/upload/...). Lower rows take priority.",
+               0, 0, pad, wf_sc(44, dpi), cw, wf_sc(18, dpi), IDC_MOD_DESC);
 
-    ctx.hList = dlg_ctrl(dlg, ctx.font, WC_LISTVIEWW, L"",
-                         LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP | WS_BORDER,
-                         WS_EX_CLIENTEDGE, x, y, lw, lh, IDC_MOD_LIST);
-    ListView_SetExtendedListViewStyle(ctx.hList, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+    ctx->hList = panel_ctrl(panel, font, WC_LISTVIEWW, L"",
+                            LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
+                            0, ctx->list_x, ctx->list_y, ctx->list_w, ctx->list_h, IDC_MOD_LIST);
+    ListView_SetExtendedListViewStyle(ctx->hList, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+
+    int col_files = wf_sc(62, dpi);
+    int col_size = wf_sc(76, dpi);
+    int col_name = ctx->list_w - col_files - col_size;
+    if (col_name < wf_sc(160, dpi)) col_name = wf_sc(160, dpi);
 
     LVCOLUMNW col;
     memset(&col, 0, sizeof(col));
     col.mask = LVCF_TEXT | LVCF_WIDTH;
-    col.pszText = (LPWSTR)L"Mod Archive"; col.cx = 248; ListView_InsertColumn(ctx.hList, 0, &col);
-    col.pszText = (LPWSTR)L"Assets";      col.cx = 74;  ListView_InsertColumn(ctx.hList, 1, &col);
-    col.pszText = (LPWSTR)L"Size";        col.cx = 70;  ListView_InsertColumn(ctx.hList, 2, &col);
+    col.pszText = (LPWSTR)L"Mod Archive"; col.cx = col_name;  ListView_InsertColumn(ctx->hList, 0, &col);
+    col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+    col.fmt = LVCFMT_RIGHT;
+    col.pszText = (LPWSTR)L"Files";       col.cx = col_files; ListView_InsertColumn(ctx->hList, 1, &col);
+    col.pszText = (LPWSTR)L"Size";        col.cx = col_size;  ListView_InsertColumn(ctx->hList, 2, &col);
 
-    int bx = x + lw + 12, bw = dw - bx - 14, by = y;
-    dlg_ctrl(dlg, ctx.font, L"BUTTON", L"Add Mod (.zip)...", BS_PUSHBUTTON | WS_TABSTOP, 0, bx, by, bw, 28, IDC_MOD_ADD); by += 34;
-    dlg_ctrl(dlg, ctx.font, L"BUTTON", L"Remove",            BS_PUSHBUTTON | WS_TABSTOP, 0, bx, by, bw, 28, IDC_MOD_REMOVE); by += 40;
-    dlg_ctrl(dlg, ctx.font, L"BUTTON", L"Move Up",           BS_PUSHBUTTON | WS_TABSTOP, 0, bx, by, bw, 28, IDC_MOD_UP); by += 34;
-    dlg_ctrl(dlg, ctx.font, L"BUTTON", L"Move Down",         BS_PUSHBUTTON | WS_TABSTOP, 0, bx, by, bw, 28, IDC_MOD_DOWN); by += 40;
-    dlg_ctrl(dlg, ctx.font, L"BUTTON", L"Open Mods Folder",  BS_PUSHBUTTON | WS_TABSTOP, 0, bx, by, bw, 28, IDC_MOD_OPEN); by += 34;
-    dlg_ctrl(dlg, ctx.font, L"BUTTON", L"Restore Vanilla",   BS_PUSHBUTTON | WS_TABSTOP, 0, bx, by, bw, 28, IDC_MOD_VANILLA);
+    int bx = ctx->bar_x, by = ctx->bar_y, bh = wf_sc(28, dpi), gap = wf_sc(6, dpi);
+    HWND hAdd = panel_ctrl(panel, fontSmall, L"BUTTON", L"Add .zip...", BS_OWNERDRAW | WS_TABSTOP, 0,
+                           bx, by, wf_sc(78, dpi), bh, IDC_MOD_ADD);
+    wf_attach_hover(hAdd, WF_BTN_SECONDARY);
+    bx += wf_sc(78, dpi) + gap;
 
-    y += lh + 10;
-    ctx.hStatus = dlg_ctrl(dlg, ctx.font, L"STATIC", L"", 0, 0, x, y, dw - 28, 18, IDC_MOD_STATUS); y += 26;
+    ctx->hRemove = panel_ctrl(panel, fontSmall, L"BUTTON", L"Remove", BS_OWNERDRAW | WS_TABSTOP, 0,
+                              bx, by, wf_sc(62, dpi), bh, IDC_MOD_REMOVE);
+    wf_attach_hover(ctx->hRemove, WF_BTN_SECONDARY);
+    bx += wf_sc(62, dpi) + gap;
 
-    dlg_ctrl(dlg, ctx.fontBold, L"BUTTON", L"Apply & Close", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, dw - 246, y, 134, 30, IDC_MOD_APPLY);
-    dlg_ctrl(dlg, ctx.font, L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, 0, dw - 104, y, 90, 30, IDC_MOD_CANCEL);
+    ctx->hUp = panel_ctrl(panel, fontSmall, L"BUTTON", L"Up", BS_OWNERDRAW | WS_TABSTOP, 0,
+                          bx, by, wf_sc(38, dpi), bh, IDC_MOD_UP);
+    wf_attach_hover(ctx->hUp, WF_BTN_SECONDARY);
+    bx += wf_sc(38, dpi) + gap;
 
-    refresh_listview(&ctx, ctx.list.count ? 0 : -1);
-    update_dlg_status(&ctx, NULL);
+    ctx->hDown = panel_ctrl(panel, fontSmall, L"BUTTON", L"Down", BS_OWNERDRAW | WS_TABSTOP, 0,
+                            bx, by, wf_sc(48, dpi), bh, IDC_MOD_DOWN);
+    wf_attach_hover(ctx->hDown, WF_BTN_SECONDARY);
 
-    EnableWindow(parent, FALSE);
-    ShowWindow(dlg, SW_SHOW);
-    UpdateWindow(dlg);
+    int r_open_w = wf_sc(82, dpi);
+    int r_van_w = wf_sc(64, dpi);
+    int rx = ctx->card_x + ctx->card_w - wf_sc(10, dpi) - r_open_w;
+    HWND hOpen = panel_ctrl(panel, fontSmall, L"BUTTON", L"Open Folder", BS_OWNERDRAW | WS_TABSTOP, 0,
+                            rx, by, r_open_w, bh, IDC_MOD_OPEN);
+    wf_attach_hover(hOpen, WF_BTN_SECONDARY);
+    rx -= (r_van_w + gap);
+    ctx->hVanilla = panel_ctrl(panel, fontSmall, L"BUTTON", L"Vanilla", BS_OWNERDRAW | WS_TABSTOP, 0,
+                               rx, by, r_van_w, bh, IDC_MOD_VANILLA);
+    wf_attach_hover(ctx->hVanilla, WF_BTN_SECONDARY);
 
-    MSG m;
-    while (!ctx.done && GetMessageW(&m, NULL, 0, 0) > 0) {
-        if (m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) {
-            SendMessageW(dlg, WM_COMMAND, IDC_MOD_CANCEL, 0);
-            continue;
-        }
-        if (!IsDialogMessageW(dlg, &m)) {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
-        }
+    int sy = ctx->card_y + ctx->card_h + wf_sc(12, dpi);
+    int apply_w = wf_sc(90, dpi);
+    ctx->hStatus = panel_ctrl(panel, fontSmall, L"STATIC", L"", SS_CENTERIMAGE, 0,
+                              pad, sy, cw - apply_w - wf_sc(10, dpi), wf_sc(28, dpi), IDC_MOD_STATUS);
+    ctx->hApply = panel_ctrl(panel, fontSmall, L"BUTTON", L"Apply Now", BS_OWNERDRAW | WS_TABSTOP, 0,
+                             pad + cw - apply_w, sy, apply_w, wf_sc(28, dpi), IDC_MOD_APPLY);
+    wf_attach_hover(ctx->hApply, WF_BTN_SECONDARY);
+
+    update_panel_buttons(ctx);
+    return panel;
+}
+
+void mods_panel_set_portable(HWND panel, int portable_cdn) {
+    mod_panel_ctx_t *ctx = panel ? (mod_panel_ctx_t *)GetWindowLongPtrW(panel, GWLP_USERDATA) : NULL;
+    if (!ctx) return;
+    ctx->portable_cdn = portable_cdn;
+    if (ctx->assets_loaded) {
+        update_panel_buttons(ctx);
+        update_panel_status(ctx, NULL);
     }
+}
 
-    EnableWindow(parent, TRUE);
-    SetForegroundWindow(parent);
-
-    if (ctx.font) DeleteObject(ctx.font);
-    if (ctx.fontBold) DeleteObject(ctx.fontBold);
-    mod_list_free(&ctx.list);
+void mods_panel_refresh(HWND panel) {
+    mod_panel_ctx_t *ctx = panel ? (mod_panel_ctx_t *)GetWindowLongPtrW(panel, GWLP_USERDATA) : NULL;
+    if (!ctx) return;
+    int sel = ListView_GetNextItem(ctx->hList, -1, LVNI_SELECTED);
+    mod_list_free(&ctx->list);
+    load_mods_state(&ctx->list, NULL, 1);
+    ctx->assets_loaded = 1;
+    if (sel >= (int)ctx->list.count) sel = ctx->list.count ? (int)ctx->list.count - 1 : -1;
+    refresh_listview(ctx, sel);
+    update_panel_status(ctx, NULL);
 }
