@@ -34,9 +34,9 @@ echo "[kakao] Compiling wfkakao.dll..."
 "$CC64" -shared -O2 -Wall -Wextra \
     -I"$WF_ROOT/common" \
     -I"$AIR_INC" \
-    "$SCRIPT_DIR/kakao_ane.c" \
+    "$SCRIPT_DIR/kakao_ane.c" "$SCRIPT_DIR/news_reader.c" \
     -o "$STAGE_DIR/META-INF/ANE/Windows-x86-64/wfkakao.dll" \
-    -L"$WF_ROOT/common" -lfre64 -lwinhttp -ladvapi32 -static-libgcc
+    -L"$WF_ROOT/common" -lfre64 -lwinhttp -ladvapi32 -lshell32 -lgdi32 -luser32 -static-libgcc
 
 echo "[kakao] Staging library.swf, catalog.xml, and extension.xml..."
 cp "$DEFAULT_SWF" "$STAGE_DIR/library.swf"

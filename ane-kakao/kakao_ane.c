@@ -1,6 +1,8 @@
 #include "fre_helpers.h"
+#include "news_reader.h"
 #include <winhttp.h>
 #include <wincrypt.h>
+#include <shellapi.h>
 #include <ctype.h>
 
 #define KAKAO_MAX_RESP_BYTES (1024 * 1024)
@@ -980,6 +982,118 @@ static FREObject fn_get_cdn_url(FREContext ctx, void *data, uint32_t argc, FREOb
     return fre_str(buf);
 }
 
+static int is_safe_http_url(const char *url) {
+    if (!url || !url[0]) return 0;
+    const char *rest = NULL;
+    if (_strnicmp(url, "http://", 7) == 0) {
+        rest = url + 7;
+    } else if (_strnicmp(url, "https://", 8) == 0) {
+        rest = url + 8;
+    } else {
+        return 0;
+    }
+    if (!*rest || *rest == '/' || *rest == '?' || *rest == '#') return 0;
+    for (const unsigned char *p = (const unsigned char *)url; *p; p++) {
+        if (*p <= 0x20 || *p == 0x7f) return 0;
+    }
+    return 1;
+}
+
+static void open_url_in_browser(const char *tag, const char *url) {
+    if (!is_safe_http_url(url)) {
+        wf_log("KAKAO", "%s skipped invalid URL: %s", tag ? tag : "OPEN_URL", url ? url : "<null>");
+        return;
+    }
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, url, -1, NULL, 0);
+    if (wlen <= 0) {
+        wf_log("KAKAO", "%s UTF-8 conversion failed for URL: %s", tag ? tag : "OPEN_URL", url);
+        return;
+    }
+    wchar_t *wurl = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!wurl) {
+        wf_log("KAKAO", "%s OOM converting URL: %s", tag ? tag : "OPEN_URL", url);
+        return;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, wlen);
+    HINSTANCE res = ShellExecuteW(NULL, L"open", wurl, NULL, NULL, SW_SHOWNORMAL);
+    free(wurl);
+    INT_PTR code = (INT_PTR)res;
+    if (code <= 32) {
+        wf_log("KAKAO", "%s ShellExecuteW failed (code=%lld) for %s",
+               tag ? tag : "OPEN_URL", (long long)code, url);
+    } else {
+        wf_log("KAKAO", "%s opened browser -> %s", tag ? tag : "OPEN_URL", url);
+    }
+}
+
+static void build_server_url(const char *path, char *out, size_t cap) {
+    char base[512];
+    EnterCriticalSection(&g_cs);
+    load_config_locked();
+    strncpy(base, g_server_url, sizeof(base) - 1);
+    base[sizeof(base) - 1] = '\0';
+    LeaveCriticalSection(&g_cs);
+    snprintf(out, cap, "%s%s", base, path ? path : "");
+}
+
+static void strip_lang_suffix(const char *key, char *out, size_t cap) {
+    size_t len = strlen(key);
+    if (len > 2 &&
+        ((key[len - 2] == 'E' && key[len - 1] == 'N') ||
+         (key[len - 2] == 'K' && key[len - 1] == 'O') ||
+         (key[len - 2] == 'T' && key[len - 1] == 'H'))) {
+        len -= 2;
+    }
+    if (len >= cap) len = cap - 1;
+    memcpy(out, key, len);
+    out[len] = '\0';
+}
+
+static int is_same_server_url(const char *url) {
+    char base[512];
+    if (!url || !url[0]) return 0;
+    EnterCriticalSection(&g_cs);
+    load_config_locked();
+    strncpy(base, g_server_url, sizeof(base) - 1);
+    base[sizeof(base) - 1] = '\0';
+    LeaveCriticalSection(&g_cs);
+    size_t blen = strlen(base);
+    if (blen == 0 || _strnicmp(url, base, blen) != 0) return 0;
+    char next = url[blen];
+    return next == '\0' || next == '/' || next == '?' || next == '#';
+}
+
+static FREObject fn_show_in_app_webview(FREContext ctx, void *data, uint32_t argc, FREObject argv[]) {
+    const char *event_code = (const char *)data;
+    char *url = (argc >= 1 && argv && argv[0]) ? fre_get_utf8_dup(argv[0]) : NULL;
+    if (url && url[0] != '\0') {
+        if (is_same_server_url(url)) {
+            if (!wf_news_reader_open(url)) {
+                open_url_in_browser(event_code, url);
+            }
+        } else {
+            open_url_in_browser(event_code, url);
+        }
+    } else {
+        wf_log("KAKAO", "%s called with no URL", event_code ? event_code : "KGSUPPORT_SHOWINAPPWEBVIEW");
+    }
+    free(url);
+    dispatch_result_and_event(ctx, 0, 0, event_code, "{\"isSuccess\":\"true\",\"resultCode\":200}");
+    return NULL;
+}
+
+static FREObject fn_show_notice_view(FREContext ctx, void *data, uint32_t argc, FREObject argv[]) {
+    (void)argc; (void)argv;
+    const char *event_code = (const char *)data;
+    char url[640];
+    build_server_url("/game/news", url, sizeof(url));
+    if (!wf_news_reader_open(url)) {
+        open_url_in_browser(event_code, url);
+    }
+    dispatch_result_and_event(ctx, 0, 0, event_code, "{\"isSuccess\":\"true\",\"resultCode\":200}");
+    return NULL;
+}
+
 static FREObject fn_get_value(FREContext ctx, void *data, uint32_t argc, FREObject argv[]) {
     (void)ctx; (void)data;
     if (argc < 1 || !argv || !argv[0]) {
@@ -989,19 +1103,23 @@ static FREObject fn_get_value(FREContext ctx, void *data, uint32_t argc, FREObje
     char *key = fre_get_utf8_dup(argv[0]);
     if (!key) return fre_str("");
 
+    char base_key[128];
+    strip_lang_suffix(key, base_key, sizeof(base_key));
+
     const char *val = "";
-    char server_buf[512] = "";
+    char url_buf[640] = "";
     if (strcmp(key, "useCoupon") == 0) {
         val = "false";
     } else if (strcmp(key, "hideFacebook") == 0) {
         val = "true";
     } else if (strcmp(key, "urlFriendFollowServer") == 0) {
-        EnterCriticalSection(&g_cs);
-        load_config_locked();
-        strncpy(server_buf, g_server_url, sizeof(server_buf) - 1);
-        server_buf[sizeof(server_buf) - 1] = '\0';
-        LeaveCriticalSection(&g_cs);
-        val = server_buf;
+        build_server_url("", url_buf, sizeof(url_buf));
+        val = url_buf;
+    } else if (strcmp(base_key, "urlHomeNews") == 0 ||
+               strcmp(base_key, "urlNotice") == 0 ||
+               strcmp(base_key, "urlTitleMenuNews") == 0) {
+        build_server_url("/game/news", url_buf, sizeof(url_buf));
+        val = url_buf;
     }
 
     wf_log("KAKAO", "KGAPPOPTION_GETVALUE(%s) -> %s", key, val);
@@ -1103,14 +1221,14 @@ static const FRENamedFunction g_functions[] = {
     { (const uint8_t *)"KGPUSH_ISENABLEPUSH", NULL, fn_false_bool },
 
     FN_ASYNC_OK("KGSUPPORT_SHOWCWVIEW"),
-    FN_ASYNC_OK("KGSUPPORT_SHOWNOTICEVIEW"),
-    FN_ASYNC_OK("KGSUPPORT_SHOWNOTICEVIEWFORONEDAY"),
-    FN_ASYNC_OK("KGSUPPORT_SHOWNOTICEONLYVIEW"),
+    { (const uint8_t *)"KGSUPPORT_SHOWNOTICEVIEW", (void *)"KGSUPPORT_SHOWNOTICEVIEW", fn_show_notice_view },
+    { (const uint8_t *)"KGSUPPORT_SHOWNOTICEVIEWFORONEDAY", (void *)"KGSUPPORT_SHOWNOTICEVIEWFORONEDAY", fn_show_notice_view },
+    { (const uint8_t *)"KGSUPPORT_SHOWNOTICEONLYVIEW", (void *)"KGSUPPORT_SHOWNOTICEONLYVIEW", fn_show_notice_view },
     FN_ASYNC_OK("KGSUPPORT_SHOWEVENTWALL"),
     FN_ASYNC_OK("KGSUPPORT_SHOWEVENTPROGRESSWALL"),
     FN_ASYNC_OK("KGSUPPORT_SHOWDAUMCAFEVIEW"),
     FN_ASYNC_OK("KGSUPPORT_SHOWGACHAODDSVIEW"),
-    FN_ASYNC_OK("KGSUPPORT_SHOWINAPPWEBVIEW"),
+    { (const uint8_t *)"KGSUPPORT_SHOWINAPPWEBVIEW", (void *)"KGSUPPORT_SHOWINAPPWEBVIEW", fn_show_in_app_webview },
 
     FN_ASYNC_OK("KGLOG_WRITENETWORKLOG"),
     FN_ASYNC_OK("KGLOG_WRITEROUNDLOG"),
