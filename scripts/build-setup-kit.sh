@@ -34,8 +34,8 @@ echo "=== 1/4 Building asset-free ANE DLLs (x64) ==="
     -o "$STAGE/kit/dlls/wfassetdownload.dll"
 
 "$CC64" -shared -O2 -Wall -Wextra "${INC_FLAGS[@]}" \
-    "$WF_ROOT/ane-kakao/kakao_ane.c" \
-    -L"$COMMON_DIR" -lfre64 -lwinhttp -ladvapi32 -static-libgcc \
+    "$WF_ROOT/ane-kakao/kakao_ane.c" "$WF_ROOT/ane-kakao/news_reader.c" \
+    -L"$COMMON_DIR" -lfre64 -lwinhttp -ladvapi32 -lshell32 -lgdi32 -luser32 -static-libgcc \
     -o "$STAGE/kit/dlls/wfkakao.dll"
 
 STUBS=(
