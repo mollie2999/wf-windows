@@ -31,7 +31,7 @@ echo "[setup] Compiling miniz..."
 echo "[setup] Compiling $OUT_EXE..."
 "$CC64" -O2 -Wall -Wextra -mwindows -municode \
     -I"$SCRIPT_DIR" -I"$MINIZ_DIR" \
-    "$SCRIPT_DIR/setup.c" "$SCRIPT_DIR/gdrive_dl.c" "$SCRIPT_DIR/air_sdk_dl.c" "$SCRIPT_DIR/starpoint_dl.c" "$MINIZ_OBJ" "$RES_OBJ" \
+    "$SCRIPT_DIR/setup.c" "$SCRIPT_DIR/gdrive_dl.c" "$SCRIPT_DIR/air_sdk_dl.c" "$SCRIPT_DIR/starpoint_dl.c" "$SCRIPT_DIR/swf_patch.c" "$MINIZ_OBJ" "$RES_OBJ" \
     -o "$OUT_EXE" \
     -lwinhttp -lwindowscodecs -lole32 -lcomctl32 -lcomdlg32 -luser32 -lgdi32 -lshell32 -luuid -static-libgcc
 

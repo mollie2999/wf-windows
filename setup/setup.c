@@ -22,6 +22,7 @@
 #include "gdrive_dl.h"
 #include "air_sdk_dl.h"
 #include "starpoint_dl.h"
+#include "swf_patch.h"
 
 /* Wizard pages */
 enum {
@@ -636,124 +637,42 @@ static int apply_ico_to_exe(const wchar_t *exe_path, const wchar_t *ico_path) {
     return ok && end_ok;
 }
 
-static int patch_swf_core_c(const wchar_t *src_swf, const wchar_t *dst_swf, HWND hwnd) {
-    static const BYTE sig_scale[] = {
-        0xd0,0x30,0x5e,0xc7,0xd5,0x01,0x66,0xc7,0xd5,0x01,0x2f,0xa2,0x01,0x0c,0x0b,0x00,0x00,
-        0x60,0xf4,0x3e,0x66,0xb0,0x6a,0x48,0x10,0x07,0x00,0x00,0x60,0xf4,0x3e,0x66,0xaf,0x6a,0x48
-    };
-    static const BYTE sig_noswap[] = {
-        0xd1,0xd2,0xaf,0x12,0x09,0x00,0x00,0xd2,0x74,0xd7,0xd1,0x74,0xd6,0xd3,0x74,0xd5
-    };
-    static const BYTE sig_story_char[] = {
-        0x5e,0xc8,0xb8,0x01,0x66,0xc8,0xb8,0x01,0x66,0x84,0xd4,0x01,0x75,
-        0x5e,0xc8,0xb8,0x01,0x66,0xc8,0xb8,0x01,0x66,0xfd,0x25,0x75,0xa3,0x75
-    };
-    static const BYTE sig_story_balloon[] = {
-        0x5e,0xc8,0xb8,0x01,0x66,0xc8,0xb8,0x01,0x66,0x84,0xd4,0x01,0x75,
-        0x5e,0xc8,0xb8,0x01,0x66,0xc8,0xb8,0x01,0x66,0xfd,0x25,0x75,0xa3,0x68,0xfd,0x32
-    };
-    const size_t off_scale = 24243365;
-    const size_t off_noswap = 24243814;
-    const size_t off_story_char = 30797372;
-    const size_t off_story_balloon = 30805269;
-
+static int patch_swf_builtin_c(const wchar_t *src_swf, const wchar_t *dst_swf, HWND hwnd) {
     DWORD src_sz = 0;
     BYTE *src = read_entire_file_w(src_swf, &src_sz);
-    if (!src || src_sz < 16 || src[0] != 'C' || src[1] != 'W' || src[2] != 'S') {
+    if (!src || src_sz < 16) {
         free(src);
-        post_log(hwnd, L"[swf] Built-in patcher: expected CWS-compressed SWF.");
+        post_log(hwnd, L"[swf] Built-in patcher: failed to read SWF.");
         return 0;
     }
-    uint32_t raw_len = 0;
-    memcpy(&raw_len, src + 4, 4);
-    if (raw_len < 30805300 || raw_len > 128 * 1024 * 1024) {
-        free(src);
-        post_log(hwnd, L"[swf] Built-in patcher: unexpected SWF size (requires 0.0.81.81).");
-        return 0;
-    }
-    BYTE *raw = (BYTE *)malloc(raw_len);
-    if (!raw) { free(src); return 0; }
-    memcpy(raw, src, 8);
-    mz_ulong dst_len = (mz_ulong)(raw_len - 8);
-    int zrc = mz_uncompress(raw + 8, &dst_len, src + 8, (mz_ulong)(src_sz - 8));
+
+    uint8_t *out = NULL;
+    size_t out_len = 0;
+    char err[256] = {0};
+    int ok = wf_patch_swf_cws(src, (size_t)src_sz, &out, &out_len, err, sizeof(err));
     free(src);
-    if (zrc != MZ_OK || dst_len != (mz_ulong)(raw_len - 8)) {
-        free(raw);
-        post_logf(hwnd, L"[swf] Built-in patcher: decompress failed (err %d).", zrc);
-        return 0;
-    }
-
-    if (memcmp(raw + off_scale, sig_scale, sizeof(sig_scale)) != 0 ||
-        memcmp(raw + off_noswap, sig_noswap, sizeof(sig_noswap)) != 0 ||
-        memcmp(raw + off_story_char, sig_story_char, sizeof(sig_story_char)) != 0 ||
-        memcmp(raw + off_story_balloon, sig_story_balloon, sizeof(sig_story_balloon)) != 0) {
-        free(raw);
-        post_log(hwnd, L"[swf] Built-in patcher: signature mismatch (expected World Flipper 0.0.81.81).");
-        return 0;
-    }
-
-    /* 1. Force ImageScale.Medium */
-    raw[off_scale + 21] = 0xaf;
-    /* 2. Disable width/height swap for widescreen */
-    memset(raw + off_noswap, 0x02, sizeof(sig_noswap));
-    /* 3. Center story portrait offset */
-    raw[off_story_char] = 0x24; raw[off_story_char + 1] = 0x00; raw[off_story_char + 2] = 0x75;
-    memset(raw + off_story_char + 3, 0x02, sizeof(sig_story_char) - 3);
-    /* 4. Center story dialogue balloon offset */
-    raw[off_story_balloon] = 0x24; raw[off_story_balloon + 1] = 0x00; raw[off_story_balloon + 2] = 0x75;
-    memset(raw + off_story_balloon + 3, 0x02, 23);
-
-    mz_ulong comp_cap = mz_compressBound((mz_ulong)(raw_len - 8));
-    BYTE *out = (BYTE *)malloc(8 + comp_cap);
-    if (!out) { free(raw); return 0; }
-    memcpy(out, raw, 8);
-    mz_ulong comp_len = comp_cap;
-    zrc = mz_compress2(out + 8, &comp_len, raw + 8, (mz_ulong)(raw_len - 8), MZ_DEFAULT_COMPRESSION);
-    free(raw);
-    if (zrc != MZ_OK) {
-        free(out);
-        post_logf(hwnd, L"[swf] Built-in patcher: compress failed (err %d).", zrc);
+    if (!ok) {
+        wchar_t werr[256] = {0};
+        MultiByteToWideChar(CP_UTF8, 0, err[0] ? err : "unknown error", -1, werr, 255);
+        post_logf(hwnd, L"[swf] Built-in patcher failed: %ls", werr);
         return 0;
     }
 
     ensure_parent_w(dst_swf);
     HANDLE h = CreateFileW(dst_swf, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    int ok = 0;
+    int wok = 0;
     if (h != INVALID_HANDLE_VALUE) {
-        DWORD wr = 0, total = (DWORD)(8 + comp_len);
-        ok = WriteFile(h, out, total, &wr, NULL) && (wr == total);
+        DWORD wr = 0, total = (DWORD)out_len;
+        wok = WriteFile(h, out, total, &wr, NULL) && (wr == total);
         CloseHandle(h);
     }
     free(out);
-    if (ok) {
-        post_log(hwnd, L"[swf] Applied 4 core patches via built-in C patcher (Medium scale + widescreen + story centering).");
-        post_log(hwnd, L"[swf] Tip: install Python 3 and re-run patch_swf_medium.py for the 11 extra widescreen UI background fixes.");
+    if (wok) {
+        post_log(hwnd, L"[swf] Patched fully via built-in C patcher (Medium scale + widescreen + 11 UI fixes).");
+    } else {
+        post_log(hwnd, L"[swf] Built-in patcher: failed to write patched SWF.");
     }
-    return ok;
-}
-
-static int run_python_patcher(const wchar_t *script_path, const wchar_t *src_swf, const wchar_t *dst_swf, HWND hwnd) {
-    /* Try py and python before python3 (Windows 10/11 ships a Store stub python3.exe that exits 9009). */
-    static const wchar_t *const py_bins[] = { L"py", L"python", L"python3" };
-    for (int i = 0; i < 3; i++) {
-        wchar_t cmd[MAX_PATH * 3 + 64];
-        swprintf(cmd, sizeof(cmd) / sizeof(wchar_t), L"%ls \"%ls\" \"%ls\" \"%ls\"",
-                 py_bins[i], script_path, src_swf, dst_swf);
-        STARTUPINFOW si; PROCESS_INFORMATION pi;
-        ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si); ZeroMemory(&pi, sizeof(pi));
-        if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) continue;
-        WaitForSingleObject(pi.hProcess, 120000);
-        DWORD exit_code = 1;
-        GetExitCodeProcess(pi.hProcess, &exit_code);
-        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-        if (exit_code == 0 && file_exists_w(dst_swf)) {
-            post_logf(hwnd, L"[swf] Patched fully (Medium scale + widescreen + 11 UI fixes) using %ls.", py_bins[i]);
-            return 1;
-        }
-        post_logf(hwnd, L"[swf] %ls exited with code %lu; trying next Python launcher...", py_bins[i], exit_code);
-    }
-    post_log(hwnd, L"[swf] Python not available — falling back to built-in C widescreen patcher...");
-    return 0;
+    return wok;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1086,18 +1005,7 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
     post_progress(hwnd, 530);
     post_status(hwnd, L"Patching SWF...");
     {
-        wchar_t p1[MAX_PATH + 64], p2[MAX_PATH + 64], p3[MAX_PATH + 64], fp[MAX_PATH + 64] = {0};
-        swprintf(p1, sizeof(p1) / sizeof(wchar_t), L"%ls\\kit\\patch_swf_medium.py", g_exe_dir);
-        swprintf(p2, sizeof(p2) / sizeof(wchar_t), L"%ls\\scripts\\patch_swf_medium.py", g_exe_dir);
-        swprintf(p3, sizeof(p3) / sizeof(wchar_t), L"%ls\\..\\scripts\\patch_swf_medium.py", g_exe_dir);
-        const wchar_t *pc[] = { p1, p2, p3 };
-        int patched = 0;
-        if (find_first_existing(pc, 3, fp, sizeof(fp) / sizeof(wchar_t))) {
-            patched = (run_python_patcher(fp, raw_swf, out_swf, hwnd) == 1);
-        }
-        if (!patched) {
-            patched = patch_swf_core_c(raw_swf, out_swf, hwnd);
-        }
+        int patched = patch_swf_builtin_c(raw_swf, out_swf, hwnd);
         if (patched) {
             DeleteFileW(raw_swf);
         } else {
