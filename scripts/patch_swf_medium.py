@@ -26,14 +26,32 @@
      across the viewport instead of anchoring at width/5 (fixes left white gap
      on Flipper World).
    - MessageWindowView.run (#78521): widen shadow_top_60 to maxRect.x / width.
-   - StoryBackgroundView.change (#78260): maintain an ambient full-screen
-     bilinear backdrop (color 0x888888) behind the crisp 6x story background.
-   - EncyclopediaTopView.run (#65466) & QuestLikeSceneTemplateView
-     .backgroundImageLoaded (#85216): fill outer backdrop with dark (0x0A0E14)
-     and fade centered 1440px header banners smoothly to dark at both sides
-     (Flipperpedia + all Encyclopedia/Event/Shop template screens).
-   - TitleView.run (#79080): add full-screen sky-to-plaza gradient Quad behind
-     the title key visual instead of black pillarbox bars.
+   - StoryBackgroundView.change (#78260): fill outer backdrop with dark
+     (0x0A0E14) and fade crisp 6x story backgrounds smoothly to dark at both
+     sides instead of stretching an ambient blurred backdrop.
+   - EncyclopediaTopView.run (#65466), QuestLikeSceneTemplateView
+     .backgroundImageLoaded (#85216) & pixelArtBackgroundLoaded (#85218),
+     ShopLikeSceneTemplateView.run (#85242) & backgroundImageLoaded (#85256),
+     RichShopBackgroundView.backgroundAnimationLoaded (#85266),
+     EventTopSceneView.run (#68243), SideStoryEventSelectView.run (#68048),
+     EpisodeCharacterSelectView.run (#63377), CharacterQuestSelectView.run
+     (#64797), CharacterVoiceSceneView.run (#64843), CharacterInformationView
+     .run (#64759), MultiBattleRoomView.run (#61247), PartySelectView.run
+     (#74913), PlayerProfileView.run (#75447), and 1440px event quest/top
+     views (#66624, #66683, #66807, #67358, #67428, #67532, #67800, #67970,
+     #68106, #68333): fill outer backdrop with dark (0x0A0E14) and fade both
+     edges of centered non-widescreen art smoothly to dark.
+   - TitleView.run (#79080): fill outer backdrop and side masks with a deep
+     twilight blue-to-lavender gradient (0x114A82 -> 0x2B385C) and softly fade
+     the outer 110px edges of keyVisualAnimation into it (before particles,
+     logo, and TAP TO START).
+5. Widescreen UI scaling (applied when maxRect.width > 1200, leaving portrait
+   9:16 mobile dimensions untouched):
+   - HomeRankPointGaugeView.run (#72312): scale player rank circle & name 1.45x.
+   - PauseButtonView (#60892): scale in-game pause button (and badge) 1.5x.
+   - StoryQuestView.run (#78246), GachaBallMovieView.run (#70442), and
+     TutorialGachaBallMovieView.run (#79132): scale Skip buttons 1.45x anchored
+     to the right edge.
 """
 import struct
 import sys
@@ -521,10 +539,12 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     MN_X = 4854
     MN_Y = 4855
     MN_ALPHA = 4860
+    MN_SCALE = 4861
     MN_COLOR = 139
     MN_VISIBLE = 4850
     MN_SCALEX = 8829
     MN_SCALEY = 8830
+    MN_RIGHT = 5083
     MN_TEXTURE = 7941
     MN_TEX_SMOOTH = 4910
     MN_BILINEAR = 14259
@@ -541,7 +561,9 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     MN_ALIGN = 4470
     MN_CENTER = 4471
     MN_TOP = 30752
+    MN_LOCAL_LAYER = 27703
     MN_MAX_RECT = 27716
+    MN_SAFE_AREA = 27717
     MN_BG_LAYER = 28595
     MN_LAYER = 27779
     MN_PX_BG_LAYER = 51280
@@ -562,6 +584,12 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     MN_BASE_WIDTH = 63740
     MN_SET_VERTEX_ALPHA = 54214
     MN_ADD_CHILD = 151
+    MN_HEADER_MENU = 32039
+    MN_SKIP_BTN_CTR = 60306
+    MN_BG_ANIM = 7692
+    MN_BG_BLUR_IMG = 54176
+    MN_BG_OBJ = 28652
+    MN_STORY_IMAGE = 7727
 
     def emit_maxrect_prop(a: Asm, prop: int) -> None:
         a.findproperty(MN_MAX_RECT).getproperty(MN_MAX_RECT).getproperty(prop)
@@ -614,6 +642,159 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
         a.getlocal(t_q).pushbyte(3).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
         emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
         a.label(f"{pfx}_done")
+
+    def emit_fade_to_dark_inset(a: Asm, img_reg: int, emit_layer, t_q: int, t_left: int, t_right: int, pfx: str, inset: float = 180.0, dark_rgb: int = 0x0A0E14, fade_w: float = 200.0) -> None:
+        """Mask out baked side borders (inset px) with solid dark_rgb and fade the inner art edges smoothly to dark_rgb."""
+        # Solid dark backdrop at index 0 spanning maxRect width and image height
+        a.findpropstrict(MN_QUAD)
+        emit_maxrect_prop(a, MN_WIDTH)
+        a.getlocal(img_reg).getproperty(MN_HEIGHT)
+        a.pushint_val(dark_rgb)
+        a.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+        a.getlocal(t_q).getlocal(img_reg).getproperty(MN_Y).initproperty(MN_Y)
+        emit_layer(a); a.getlocal(t_q).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+
+        # Compute inner art edges (after inset border on each side)
+        a.getlocal(img_reg).getproperty(MN_X).convert_d()
+        a.getlocal(img_reg).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply()
+        a.subtract().pushdbl_val(inset).add().setlocal(t_left)
+        a.getlocal(img_reg).getproperty(MN_X).convert_d()
+        a.getlocal(img_reg).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply()
+        a.add().pushdbl_val(inset).subtract().setlocal(t_right)
+
+        # Left side mask [maxRect.x .. t_left + 2] + fade [t_left .. t_left + fade_w]
+        a.getlocal(t_left); emit_maxrect_prop(a, MN_X); a.convert_d().ifgt(f"{pfx}_do_left")
+        a.jump(f"{pfx}_right")
+        a.label(f"{pfx}_do_left")
+        a.findpropstrict(MN_QUAD)
+        a.getlocal(t_left).pushdbl_val(2.0).add(); emit_maxrect_prop(a, MN_X); a.convert_d().subtract()
+        a.getlocal(img_reg).getproperty(MN_HEIGHT).pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+        a.getlocal(t_q).getlocal(img_reg).getproperty(MN_Y).initproperty(MN_Y)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+        a.findpropstrict(MN_QUAD).pushdbl_val(fade_w).getlocal(img_reg).getproperty(MN_HEIGHT).pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q).getlocal(t_left).initproperty(MN_X)
+        a.getlocal(t_q).getlocal(img_reg).getproperty(MN_Y).initproperty(MN_Y)
+        a.getlocal(t_q).pushbyte(0).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(1).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(2).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(3).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+
+        # Right side mask [t_right - 2 .. maxRect.right] + fade [t_right - fade_w .. t_right]
+        a.label(f"{pfx}_right")
+        emit_maxrect_prop(a, MN_X); a.convert_d(); emit_maxrect_prop(a, MN_WIDTH); a.convert_d().add()
+        a.getlocal(t_right).ifgt(f"{pfx}_do_right")
+        a.jump(f"{pfx}_done")
+        a.label(f"{pfx}_do_right")
+        a.findpropstrict(MN_QUAD)
+        emit_maxrect_prop(a, MN_X); a.convert_d(); emit_maxrect_prop(a, MN_WIDTH); a.convert_d().add()
+        a.getlocal(t_right).pushdbl_val(2.0).subtract().subtract()
+        a.getlocal(img_reg).getproperty(MN_HEIGHT).pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q).getlocal(t_right).pushdbl_val(2.0).subtract().initproperty(MN_X)
+        a.getlocal(t_q).getlocal(img_reg).getproperty(MN_Y).initproperty(MN_Y)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+        a.findpropstrict(MN_QUAD).pushdbl_val(fade_w).getlocal(img_reg).getproperty(MN_HEIGHT).pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q).getlocal(t_right).pushdbl_val(fade_w).subtract().initproperty(MN_X)
+        a.getlocal(t_q).getlocal(img_reg).getproperty(MN_Y).initproperty(MN_Y)
+        a.getlocal(t_q).pushbyte(0).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(1).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(2).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(3).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+        a.label(f"{pfx}_done")
+
+    def emit_fade_to_dark_rect(a: Asm, left_x: float, right_x: float, emit_y, emit_h, emit_layer, t_q: int, pfx: str, dark_rgb: int = 0x0A0E14, fade_w: float = 220.0, bot_rgb: int = None) -> None:
+        """Fill background with dark_rgb (or top->bot vertical gradient), mask any overflowing art outside [left_x .. right_x], and fade edges smoothly."""
+        def apply_grad(asm: Asm) -> None:
+            if bot_rgb is not None and bot_rgb != dark_rgb:
+                asm.getlocal(t_q).pushbyte(0).pushint_val(dark_rgb).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+                asm.getlocal(t_q).pushbyte(1).pushint_val(dark_rgb).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+                asm.getlocal(t_q).pushbyte(2).pushint_val(bot_rgb).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+                asm.getlocal(t_q).pushbyte(3).pushint_val(bot_rgb).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+
+        a.findpropstrict(MN_QUAD)
+        emit_maxrect_prop(a, MN_WIDTH)
+        emit_h(a)
+        a.pushint_val(dark_rgb)
+        a.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+        a.getlocal(t_q); emit_y(a); a.initproperty(MN_Y)
+        apply_grad(a)
+        emit_layer(a); a.getlocal(t_q).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+
+        # Left solid dark mask [maxRect.x .. left_x + 2] + fade [left_x .. left_x + fade_w]
+        a.pushdbl_val(left_x); emit_maxrect_prop(a, MN_X); a.convert_d().ifgt(f"{pfx}_do_left")
+        a.jump(f"{pfx}_right")
+        a.label(f"{pfx}_do_left")
+        a.findpropstrict(MN_QUAD)
+        a.pushdbl_val(left_x + 2.0); emit_maxrect_prop(a, MN_X); a.convert_d().subtract()
+        emit_h(a); a.pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+        a.getlocal(t_q); emit_y(a); a.initproperty(MN_Y)
+        apply_grad(a)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+        a.findpropstrict(MN_QUAD).pushdbl_val(fade_w); emit_h(a); a.pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q).pushdbl_val(left_x).initproperty(MN_X)
+        a.getlocal(t_q); emit_y(a); a.initproperty(MN_Y)
+        apply_grad(a)
+        a.getlocal(t_q).pushbyte(0).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(1).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(2).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(3).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+
+        # Right solid dark mask [right_x - 2 .. maxRect.right] + fade [right_x - fade_w .. right_x]
+        a.label(f"{pfx}_right")
+        emit_maxrect_prop(a, MN_X); a.convert_d(); emit_maxrect_prop(a, MN_WIDTH); a.convert_d().add()
+        a.pushdbl_val(right_x).ifgt(f"{pfx}_do_right")
+        a.jump(f"{pfx}_done")
+        a.label(f"{pfx}_do_right")
+        a.findpropstrict(MN_QUAD)
+        emit_maxrect_prop(a, MN_X); a.convert_d(); emit_maxrect_prop(a, MN_WIDTH); a.convert_d().add()
+        a.pushdbl_val(right_x - 2.0).subtract()
+        emit_h(a); a.pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q).pushdbl_val(right_x - 2.0).initproperty(MN_X)
+        a.getlocal(t_q); emit_y(a); a.initproperty(MN_Y)
+        apply_grad(a)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+        a.findpropstrict(MN_QUAD).pushdbl_val(fade_w); emit_h(a); a.pushint_val(dark_rgb).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+        a.getlocal(t_q).pushdbl_val(right_x - fade_w).initproperty(MN_X)
+        a.getlocal(t_q); emit_y(a); a.initproperty(MN_Y)
+        apply_grad(a)
+        a.getlocal(t_q).pushbyte(0).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(1).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(2).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a.getlocal(t_q).pushbyte(3).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        emit_layer(a); a.getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+        a.label(f"{pfx}_done")
+
+    def emit_scale_right_anchored(a: Asm, emit_obj, scale_val: float, t_obj: int, t_w: int) -> None:
+        """Scale a top-left-origin display object by scale_val while keeping its right edge fixed."""
+        emit_obj(a); a.setlocal(t_obj)
+        a.getlocal(t_obj).getproperty(MN_WIDTH).convert_d().setlocal(t_w)
+        a.getlocal(t_obj).getlocal(t_obj).getproperty(MN_X).convert_d()
+        a.getlocal(t_w).pushdbl_val(scale_val - 1.0).multiply().subtract().initproperty(MN_X)
+        a.getlocal(t_obj).pushdbl_val(scale_val).initproperty(MN_SCALE)
+
+    def emit_if_widescreen(a: Asm, skip_lbl: str) -> None:
+        emit_maxrect_prop(a, MN_WIDTH); a.convert_d().pushdbl_val(1200.0).iflt(skip_lbl)
+
+    def emit_tpl_bg(a: Asm) -> None:
+        a.findproperty(MN_TEMPLATE_VIEW).getproperty(MN_TEMPLATE_VIEW).getproperty(MN_BG_LAYER)
+
+    def emit_bg_layer(a: Asm) -> None:
+        a.findproperty(MN_BG_LAYER).getproperty(MN_BG_LAYER)
+
+    def emit_local_layer(a: Asm) -> None:
+        a.findproperty(MN_LOCAL_LAYER).getproperty(MN_LOCAL_LAYER)
+
+    def emit_mr_y(a: Asm) -> None:
+        emit_maxrect_prop(a, MN_Y)
+
+    def emit_mr_h(a: Asm) -> None:
+        emit_maxrect_prop(a, MN_HEIGHT)
 
     # 1. FillImage.iinit (#86607): widen baseWidth >= 700 to 4800.0
     rec = ctx.body_by_mid[86607]
@@ -756,39 +937,78 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     rec["code"] = splice_and_relocate(rec["code"], off + len(pat_mw_add), 0, a.build())
     rec["ms"] = max(rec["ms"], 11)
 
-    # 8. StoryBackgroundView.change (#78260): maintain an ambient full-screen bilinear backdrop behind crisp 6x bg
+    # 8. StoryBackgroundView.change (#78260): fill outer backdrop with dark (0x0A0E14) and fade crisp 6x bg edges to dark
     rec = ctx.body_by_mid[78260]
     assert rec["ec"] == 0
     assert rec["code"][-1:] == b"\x47", "StoryBackgroundView.change must end with returnvoid"
-    t_bg = rec["lc"]
-    t_tex = rec["lc"] + 1
-    rec["lc"] += 2
+    t_img = rec["lc"]
+    t_q = rec["lc"] + 1
+    t_left = rec["lc"] + 2
+    t_right = rec["lc"] + 3
+    rec["lc"] += 4
     a = Asm(ctx)
     a.getlocal(4).getproperty(41).pushbyte(0).ifne("sb_hide")  # local4.index != 0 -> Option.None
-    a.getlocal(4).getproperty(75).pushbyte(0).getproperty(14).coerce(7810).setlocal(t_tex)  # Texture
-    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_NUM_CHILDREN).pushbyte(2).iflt("sb_create")
-    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushbyte(0).callproperty(MN_GET_CHILD_AT, 1).coerce(MN_IMAGE).setlocal(t_bg)
-    a.getlocal(t_bg).getlocal(t_tex).setproperty(MN_TEXTURE)
-    a.getlocal(t_bg).callpropvoid(29341, 0)  # readjustSize()
-    a.jump("sb_pos")
-    a.label("sb_create")
-    a.findpropstrict(MN_IMAGE).getlocal(t_tex).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(t_bg)
-    a.getlocal(t_bg).getlex(MN_TEXSMOOTH_CLS).getproperty(MN_BILINEAR).initproperty(MN_TEX_SMOOTH)
-    a.getlocal(t_bg).pushint_val(0x888888).initproperty(MN_COLOR)
-    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(t_bg).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
-    a.label("sb_pos")
-    a.getlocal(t_bg); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
-    a.getlocal(t_bg); emit_maxrect_prop(a, MN_Y); a.initproperty(MN_Y)
-    a.getlocal(t_bg); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
-    a.getlocal(t_bg); emit_maxrect_prop(a, MN_HEIGHT); a.initproperty(MN_HEIGHT)
-    a.getlocal(t_bg).pushtrue().initproperty(MN_VISIBLE)
+    a.findproperty(MN_STORY_IMAGE).getproperty(MN_STORY_IMAGE).setlocal(t_img)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_NUM_CHILDREN).pushbyte(4).ifge("sb_reuse")
+    # Create [backdrop@0, image@1, left_fade@2, right_fade@3]
+    a.findpropstrict(MN_QUAD).pushdbl_val(100.0).pushdbl_val(100.0).pushint_val(0x0A0E14).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(t_q).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
+    a.findpropstrict(MN_QUAD).pushdbl_val(220.0).pushdbl_val(100.0).pushint_val(0x0A0E14).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+    a.getlocal(t_q).pushbyte(0).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+    a.getlocal(t_q).pushbyte(1).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+    a.getlocal(t_q).pushbyte(2).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+    a.getlocal(t_q).pushbyte(3).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+    a.findpropstrict(MN_QUAD).pushdbl_val(220.0).pushdbl_val(100.0).pushint_val(0x0A0E14).constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
+    a.getlocal(t_q).pushbyte(0).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+    a.getlocal(t_q).pushbyte(1).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+    a.getlocal(t_q).pushbyte(2).pushdbl_val(0.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+    a.getlocal(t_q).pushbyte(3).pushdbl_val(1.0).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(t_q).callpropvoid(MN_ADD_CHILD, 1)
+    a.label("sb_reuse")
+    # Update full-screen dark backdrop
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushbyte(0).callproperty(MN_GET_CHILD_AT, 1).setlocal(t_q)
+    a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
+    a.getlocal(t_q); emit_maxrect_prop(a, MN_Y); a.initproperty(MN_Y)
+    a.getlocal(t_q); emit_maxrect_prop(a, MN_WIDTH); a.initproperty(MN_WIDTH)
+    a.getlocal(t_q); emit_maxrect_prop(a, MN_HEIGHT); a.initproperty(MN_HEIGHT)
+    a.getlocal(t_q).pushtrue().initproperty(MN_VISIBLE)
+    # Compute image left/right edges
+    a.getlocal(t_img).getproperty(MN_X).convert_d().getlocal(t_img).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply().subtract().setlocal(t_left)
+    a.getlocal(t_img).getproperty(MN_X).convert_d().getlocal(t_img).getproperty(MN_WIDTH).convert_d().pushdbl_val(0.5).multiply().add().setlocal(t_right)
+    # Left fade (child 2)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushbyte(2).callproperty(MN_GET_CHILD_AT, 1).setlocal(t_q)
+    a.getlocal(t_left); emit_maxrect_prop(a, MN_X); a.convert_d().ifgt("sb_show_l")
+    a.getlocal(t_q).pushfalse().initproperty(MN_VISIBLE)
+    a.jump("sb_check_r")
+    a.label("sb_show_l")
+    a.getlocal(t_q).getlocal(t_left).pushdbl_val(2.0).subtract().initproperty(MN_X)
+    a.getlocal(t_q).getlocal(t_img).getproperty(MN_Y).initproperty(MN_Y)
+    a.getlocal(t_q).pushdbl_val(220.0).initproperty(MN_WIDTH)
+    a.getlocal(t_q).getlocal(t_img).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
+    a.getlocal(t_q).pushtrue().initproperty(MN_VISIBLE)
+    # Right fade (child 3)
+    a.label("sb_check_r")
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushbyte(3).callproperty(MN_GET_CHILD_AT, 1).setlocal(t_q)
+    emit_maxrect_prop(a, MN_X); a.convert_d(); emit_maxrect_prop(a, MN_WIDTH); a.convert_d().add()
+    a.getlocal(t_right).ifgt("sb_show_r")
+    a.getlocal(t_q).pushfalse().initproperty(MN_VISIBLE)
+    a.jump("sb_done")
+    a.label("sb_show_r")
+    a.getlocal(t_q).getlocal(t_right).pushdbl_val(218.0).subtract().initproperty(MN_X)
+    a.getlocal(t_q).getlocal(t_img).getproperty(MN_Y).initproperty(MN_Y)
+    a.getlocal(t_q).pushdbl_val(220.0).initproperty(MN_WIDTH)
+    a.getlocal(t_q).getlocal(t_img).getproperty(MN_HEIGHT).initproperty(MN_HEIGHT)
+    a.getlocal(t_q).pushtrue().initproperty(MN_VISIBLE)
     a.jump("sb_done")
     a.label("sb_hide")
-    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_NUM_CHILDREN).pushbyte(2).iflt("sb_done")
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_NUM_CHILDREN).pushbyte(4).iflt("sb_done")
     a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushbyte(0).callproperty(MN_GET_CHILD_AT, 1).pushfalse().initproperty(MN_VISIBLE)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushbyte(2).callproperty(MN_GET_CHILD_AT, 1).pushfalse().initproperty(MN_VISIBLE)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushbyte(3).callproperty(MN_GET_CHILD_AT, 1).pushfalse().initproperty(MN_VISIBLE)
     a.label("sb_done")
     rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
-    rec["ms"] = max(rec["ms"], 6)
+    rec["ms"] = max(rec["ms"], 8)
 
     # 9. EncyclopediaTopView.run (#65466): fade centered 1440px top_background smoothly to dark at both sides
     rec = ctx.body_by_mid[65466]
@@ -826,32 +1046,280 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
     rec["ms"] = max(rec["ms"], 8)
 
-    # 11. TitleView.run (#79080): full-screen sky-to-plaza gradient Quad behind keyVisualAnimation
+    # 11. TitleView.run (#79080): dark backdrop behind keyVisualAnimation + fade its 1440px edges to dark
+    #     (inserted right after keyVisualAnimation addChild so particleLayer, logo, and TAP TO START stay bright)
     rec = ctx.body_by_mid[79080]
     assert rec["ec"] == 0
-    pat_title = (
-        b"\x5e" + enc_u30(27703) + b"\x66" + enc_u30(27703) +
+    pat_title_kv = (
         b"\x5e" + enc_u30(MN_BG_LAYER) + b"\x66" + enc_u30(MN_BG_LAYER) +
-        b"\x4f" + enc_u30(151) + b"\x01"
+        b"\x5e" + enc_u30(60833) + b"\x66" + enc_u30(60833) +
+        b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01"
     )
-    off = find_pattern(rec["code"], pat_title, "TitleView.run backgroundLayer addChild")
+    off = find_pattern(rec["code"], pat_title_kv, "TitleView.run keyVisualAnimation addChild")
     t_q = rec["lc"]
     rec["lc"] += 1
     a = Asm(ctx)
-    a.findpropstrict(MN_QUAD)
-    emit_maxrect_prop(a, MN_WIDTH)
-    emit_maxrect_prop(a, MN_HEIGHT)
-    a.pushint_val(0x1684C8)
-    a.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
-    a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.initproperty(MN_X)
-    a.getlocal(t_q); emit_maxrect_prop(a, MN_Y); a.initproperty(MN_Y)
-    a.getlocal(t_q).pushbyte(0).pushint_val(0x136EB0).callpropvoid(MN_SET_VERTEX_COLOR, 2)
-    a.getlocal(t_q).pushbyte(1).pushint_val(0x136EB0).callpropvoid(MN_SET_VERTEX_COLOR, 2)
-    a.getlocal(t_q).pushbyte(2).pushint_val(0x50739E).callpropvoid(MN_SET_VERTEX_COLOR, 2)
-    a.getlocal(t_q).pushbyte(3).pushint_val(0x50739E).callpropvoid(MN_SET_VERTEX_COLOR, 2)
-    a.findproperty(MN_BG_LAYER).getproperty(MN_BG_LAYER).getlocal(t_q).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
-    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_title), 0, a.build())
+    emit_fade_to_dark_rect(a, -180.0, 1260.0, emit_mr_y, emit_mr_h, emit_bg_layer, t_q, "ttl", dark_rgb=0x114A82, fade_w=110.0, bot_rgb=0x2B385C)
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_title_kv), 0, a.build())
     rec["ms"] = max(rec["ms"], 10)
+
+    # 12. QuestLikeSceneTemplateView.pixelArtBackgroundLoaded (#85218): fade centered pixel art bg to dark
+    rec = ctx.body_by_mid[85218]
+    assert rec["ec"] == 0
+    assert rec["code"][-1:] == b"\x47"
+    base = rec["lc"]; rec["lc"] += 3
+    a = Asm(ctx)
+    emit_fade_to_dark(a, 2, emit_bg_layer, base, base + 1, base + 2, "qpx", fade_w=220.0)
+    rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
+    rec["ms"] = max(rec["ms"], 8)
+
+    # 13. ShopLikeSceneTemplateView.backgroundImageLoaded (#85256): fade centered shop bg to dark
+    rec = ctx.body_by_mid[85256]
+    assert rec["ec"] == 0
+    assert rec["code"][-1:] == b"\x47"
+    base = rec["lc"]; rec["lc"] += 3
+    a = Asm(ctx)
+    emit_fade_to_dark(a, 2, emit_tpl_bg, base, base + 1, base + 2, "shpi", fade_w=220.0)
+    rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
+    rec["ms"] = max(rec["ms"], 8)
+
+    # 14. RichShopBackgroundView.backgroundAnimationLoaded (#85266): fade 1440px animated shop bg to dark
+    rec = ctx.body_by_mid[85266]
+    assert rec["ec"] == 0
+    pat_rshop = (
+        b"\x5e" + enc_u30(MN_BG_LAYER) + b"\x66" + enc_u30(MN_BG_LAYER) +
+        b"\xd1\x24\x00\x4f" + enc_u30(MN_ADD_CHILD_AT) + b"\x02"
+    )
+    off = find_pattern(rec["code"], pat_rshop, "RichShopBackgroundView addChildAt")
+    t_q = rec["lc"]; rec["lc"] += 1
+    a = Asm(ctx)
+    emit_fade_to_dark_rect(a, -180.0, 1260.0, emit_mr_y, emit_mr_h, emit_bg_layer, t_q, "rshp", fade_w=220.0)
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_rshop), 0, a.build())
+    rec["ms"] = max(rec["ms"], 10)
+
+    # 15. ShopLikeSceneTemplateView.run (#85242): fade 1440px shop bg image (local11) to dark
+    rec = ctx.body_by_mid[85242]
+    assert rec["ec"] == 0
+    pat_shop_run = (
+        b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+        b"\x66" + enc_u30(MN_BG_LAYER) + b"\x62\x0b\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01"
+    )
+    off = find_pattern(rec["code"], pat_shop_run, "ShopLikeSceneTemplateView.run bg addChild")
+    t_q = rec["lc"]; rec["lc"] += 1
+    a = Asm(ctx)
+    emit_fade_to_dark_rect(a, -180.0, 1260.0, emit_mr_y, emit_mr_h, emit_tpl_bg, t_q, "shpr", fade_w=220.0)
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_shop_run), 0, a.build())
+    rec["ms"] = max(rec["ms"], 10)
+
+    # 16. EventTopSceneView.run (#68243) & SideStoryEventSelectView.run (#68048):
+    #     fade event_top_bg (tavern pixel art + grey side stripes) smoothly to dark BEFORE guild girl is added
+    for mid, label, pfx in (
+        (68243, "EventTopSceneView.run event_top_bg", "evtp"),
+        (68048, "SideStoryEventSelectView.run event_top_bg", "sdst"),
+    ):
+        rec = ctx.body_by_mid[mid]
+        assert rec["ec"] == 0
+        pat_ev = (
+            b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+            b"\x66" + enc_u30(MN_BG_LAYER) + b"\xd1\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01"
+        )
+        off = find_pattern(rec["code"], pat_ev, label)
+        base = rec["lc"]; rec["lc"] += 3
+        a = Asm(ctx)
+        # Mask the 180px grey border on each side of event_top_bg and fade 200px inward over the tavern walls
+        emit_fade_to_dark_inset(a, 1, emit_tpl_bg, base, base + 1, base + 2, pfx, inset=180.0, fade_w=200.0)
+        rec["code"] = splice_and_relocate(rec["code"], off + len(pat_ev), 0, a.build())
+        rec["ms"] = max(rec["ms"], 11)
+
+    # 17. EpisodeCharacterSelectView.run (#63377), CharacterQuestSelectView.run (#64797),
+    #     CharacterVoiceSceneView.run (#64843): centered templateView.backgroundLayer images in local1
+    for mid, label, pfx in (
+        (63377, "EpisodeCharacterSelectView.run", "epcs"),
+        (64797, "CharacterQuestSelectView.run", "chqs"),
+        (64843, "CharacterVoiceSceneView.run", "chvc"),
+    ):
+        rec = ctx.body_by_mid[mid]
+        assert rec["ec"] == 0
+        pat_l1 = (
+            b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+            b"\x66" + enc_u30(MN_BG_LAYER) + b"\xd1\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01"
+        )
+        off = find_pattern(rec["code"], pat_l1, label)
+        base = rec["lc"]; rec["lc"] += 3
+        a = Asm(ctx)
+        emit_fade_to_dark(a, 1, emit_tpl_bg, base, base + 1, base + 2, pfx, fade_w=220.0)
+        rec["code"] = splice_and_relocate(rec["code"], off + len(pat_l1), 0, a.build())
+        rec["ms"] = max(rec["ms"], 11)
+
+    # 18. MultiBattleRoomView.run (#61247) & PartySelectView.run (#74913):
+    #     centered background_town_hall pixel art on starlingLocalLayer
+    for mid, label, pfx in (
+        (61247, "MultiBattleRoomView.run", "mbrm"),
+        (74913, "PartySelectView.run", "psel"),
+    ):
+        rec = ctx.body_by_mid[mid]
+        assert rec["ec"] == 0
+        pat_th = (
+            b"\x5e" + enc_u30(MN_LOCAL_LAYER) + b"\x66" + enc_u30(MN_LOCAL_LAYER) +
+            b"\xd1\x24\x00\x4f" + enc_u30(MN_ADD_CHILD_AT) + b"\x02"
+        )
+        off = find_pattern(rec["code"], pat_th, label)
+        base = rec["lc"]; rec["lc"] += 3
+        a = Asm(ctx)
+        emit_fade_to_dark(a, 1, emit_local_layer, base, base + 1, base + 2, pfx, fade_w=220.0)
+        rec["code"] = splice_and_relocate(rec["code"], off + len(pat_th), 0, a.build())
+        rec["ms"] = max(rec["ms"], 13)
+
+    # 19. CharacterInformationView.run (#64759): 1440px background_blurry on starlingLocalLayer
+    rec = ctx.body_by_mid[64759]
+    assert rec["ec"] == 0
+    pat_ci = (
+        b"\x5e" + enc_u30(MN_LOCAL_LAYER) + b"\x66" + enc_u30(MN_LOCAL_LAYER) +
+        b"\xd1\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01"
+    )
+    off = find_pattern(rec["code"], pat_ci, "CharacterInformationView.run bg")
+    t_q = rec["lc"]; rec["lc"] += 1
+    a = Asm(ctx)
+    emit_fade_to_dark_rect(a, -180.0, 1260.0, emit_mr_y, emit_mr_h, emit_local_layer, t_q, "cinf", fade_w=220.0)
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_ci), 0, a.build())
+    rec["ms"] = max(rec["ms"], 10)
+
+    # 20. PlayerProfileView.run (#75447): centered background on backgroundLayer
+    rec = ctx.body_by_mid[75447]
+    assert rec["ec"] == 0
+    pat_pp = (
+        b"\x5e" + enc_u30(MN_BG_LAYER) + b"\x66" + enc_u30(MN_BG_LAYER) +
+        b"\x5e" + enc_u30(MN_BG_OBJ) + b"\x66" + enc_u30(MN_BG_OBJ) +
+        b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01"
+    )
+    off = find_pattern(rec["code"], pat_pp, "PlayerProfileView.run bg")
+    t_img = rec["lc"]; t_b = rec["lc"] + 1; rec["lc"] += 4
+    a = Asm(ctx)
+    a.findproperty(MN_BG_OBJ).getproperty(MN_BG_OBJ).setlocal(t_img)
+    emit_fade_to_dark(a, t_img, emit_bg_layer, t_b, t_b + 1, t_b + 2, "pprf", fade_w=220.0)
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_pp), 0, a.build())
+    rec["ms"] = max(rec["ms"], 12)
+
+    # 21. All 1440px (x=-180) event top/quest select views on templateView.backgroundLayer
+    event_bg_specs = [
+        (66624, "AdventEventQuestSelectView",
+            b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+            b"\x66" + enc_u30(MN_BG_LAYER) + b"\xd3\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "adv"),
+        (66683, "CarnivalEventFolderSelectView",
+            b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+            b"\x66" + enc_u30(MN_BG_LAYER) + b"\x5e" + enc_u30(MN_BG_ANIM) + b"\x66" + enc_u30(MN_BG_ANIM) +
+            b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "crnf"),
+        (66807, "CarnivalEventQuestSelectView",
+            b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+            b"\x66" + enc_u30(MN_BG_LAYER) + b"\x5e" + enc_u30(MN_BG_ANIM) + b"\x66" + enc_u30(MN_BG_ANIM) +
+            b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "crnq"),
+        (67358, "RaidEventTopView",
+            b"\xd2\x66" + enc_u30(MN_BG_LAYER) + b"\x62\x04\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "raid"),
+        (67428, "RankingEventQuestSelectView",
+            b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+            b"\x66" + enc_u30(MN_BG_LAYER) + b"\x5e" + enc_u30(MN_BG_BLUR_IMG) + b"\x66" + enc_u30(MN_BG_BLUR_IMG) +
+            b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "rnkq"),
+        (67532, "RushEventQuestSelectView",
+            b"\xd3\x66" + enc_u30(MN_BG_LAYER) + b"\x5e" + enc_u30(MN_BG_ANIM) + b"\x66" + enc_u30(MN_BG_ANIM) +
+            b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "rshq"),
+        (67800, "RushEventTopView",
+            b"\xd2\x66" + enc_u30(MN_BG_LAYER) + b"\x5e" + enc_u30(MN_BG_ANIM) + b"\x66" + enc_u30(MN_BG_ANIM) +
+            b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "rsht"),
+        (67970, "ScoreAttackEventQuestSelectView",
+            b"\xd2\x66" + enc_u30(MN_BG_LAYER) + b"\x5e" + enc_u30(MN_BG_ANIM) + b"\x66" + enc_u30(MN_BG_ANIM) +
+            b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "scra"),
+        (68106, "SoloTimeAttackEventQuestSelectView",
+            b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+            b"\x66" + enc_u30(MN_BG_LAYER) + b"\x5e" + enc_u30(MN_BG_ANIM) + b"\x66" + enc_u30(MN_BG_ANIM) +
+            b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "staa"),
+        (68333, "WorldStoryEventQuestSelectBaseView",
+            b"\x5e" + enc_u30(MN_TEMPLATE_VIEW) + b"\x66" + enc_u30(MN_TEMPLATE_VIEW) +
+            b"\x66" + enc_u30(MN_BG_LAYER) + b"\x5e" + enc_u30(MN_BG_ANIM) + b"\x66" + enc_u30(MN_BG_ANIM) +
+            b"\x4f" + enc_u30(MN_ADD_CHILD) + b"\x01", "wstr"),
+    ]
+    for mid, label, pat, pfx in event_bg_specs:
+        rec = ctx.body_by_mid[mid]
+        assert rec["ec"] == 0
+        off = find_pattern(rec["code"], pat, label)
+        t_q = rec["lc"]; rec["lc"] += 1
+        a = Asm(ctx)
+        emit_fade_to_dark_rect(a, -180.0, 1260.0, emit_mr_y, emit_mr_h, emit_tpl_bg, t_q, pfx, fade_w=220.0)
+        rec["code"] = splice_and_relocate(rec["code"], off + len(pat), 0, a.build())
+        rec["ms"] = max(rec["ms"], 10)
+
+    # 22. Widescreen UI scaling (applied when maxRect.width > 1200)
+    UI_SCALE = 1.45
+
+    # 23. HomeRankPointGaugeView.run (#72312): scale rank circle + name 1.45x (top bar stays default height)
+    rec = ctx.body_by_mid[72312]
+    assert rec["ec"] == 0
+    assert rec["code"][-1:] == b"\x47"
+    a = Asm(ctx)
+    emit_if_widescreen(a, "hrpg_skip")
+    a.findproperty(MN_LAYOUT).getproperty(MN_LAYOUT).pushdbl_val(UI_SCALE).initproperty(MN_SCALE)
+    a.label("hrpg_skip")
+    rec["code"] = splice_and_relocate(rec["code"], len(rec["code"]) - 1, 0, a.build())
+    rec["ms"] = max(rec["ms"], 10)
+
+    # 25. PauseButtonView (#60892): scale in-game pause button & badge 1.5x anchored to top-left
+    PAUSE_SCALE = 1.5
+    rec = ctx.body_by_mid[60892]
+    assert rec["ec"] == 0
+    pat_pb = b"\x5e" + enc_u30(49865) + b"\x62\x07\x68" + enc_u30(49865)
+    off = find_pattern(rec["code"], pat_pb, "PauseButtonView buttonAnimation")
+    a = Asm(ctx)
+    emit_if_widescreen(a, "pb_skip")
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushdbl_val(PAUSE_SCALE).initproperty(MN_SCALE)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER)
+    emit_maxrect_prop(a, MN_X); a.convert_d().pushdbl_val(1.0 - PAUSE_SCALE).multiply().initproperty(MN_X)
+    a.findproperty(MN_LAYER).getproperty(MN_LAYER)
+    a.pushdbl_val(113.0 * (1.0 - PAUSE_SCALE) + 18.0).initproperty(MN_Y)
+    a.label("pb_skip")
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_pb), 0, a.build())
+    rec["ms"] = max(rec["ms"], 8)
+
+    # 26. StoryQuestView.run (#78246): scale Skip button 1.45x right-aligned
+    rec = ctx.body_by_mid[78246]
+    assert rec["ec"] == 0
+    pat_sq = (
+        b"\x46" + enc_u30(60320) + b"\x02\x80" + enc_u30(60317) + b"\x4f" + enc_u30(60321) + b"\x02"
+    )
+    off = rec["code"].find(pat_sq)
+    assert off != -1, "StoryQuestView skip_button constraint not found"
+    assert rec["code"][off + len(pat_sq):off + len(pat_sq) + 10].endswith(b"\x24\x00"), "Expected button 0 (skip_button)"
+    t_obj = rec["lc"]; t_w = rec["lc"] + 1; rec["lc"] += 2
+    a = Asm(ctx)
+    emit_if_widescreen(a, "sqsk_skip")
+    emit_scale_right_anchored(a, lambda asm: asm.findproperty(MN_SKIP_BTN_CTR).getproperty(MN_SKIP_BTN_CTR), UI_SCALE, t_obj, t_w)
+    a.label("sqsk_skip")
+    rec["code"] = splice_and_relocate(rec["code"], off + len(pat_sq), 0, a.build())
+    rec["ms"] = max(rec["ms"], 13)
+
+    # 27. GachaBallMovieView.run (#70442) & TutorialGachaBallMovieView.run (#79132): scale skipButton & allSkipButton 1.45x
+    pat_gc_base = (
+        b"\xd2\xd2\x66" + enc_u30(MN_X) +
+        b"\x5e" + enc_u30(MN_MAX_RECT) + b"\x66" + enc_u30(MN_MAX_RECT) + b"\x66" + enc_u30(MN_RIGHT) +
+        b"\x2d" + enc_u30(ctx.int_idx(1080)) + b"\xa1\xa0\x75\x68" + enc_u30(MN_X)
+    )
+    for mid, label, pfx, count in (
+        (70442, "GachaBallMovieView", "gcm", 2),
+        (79132, "TutorialGachaBallMovieView", "tgcm", 1),
+    ):
+        rec = ctx.body_by_mid[mid]
+        assert rec["ec"] == 0
+        t_obj = rec["lc"]; t_w = rec["lc"] + 1; rec["lc"] += 2
+        search_from = 0
+        for k in range(count):
+            idx = rec["code"].find(pat_gc_base, search_from)
+            assert idx != -1, f"Pattern not found for {label} skip #{k}"
+            a = Asm(ctx)
+            emit_if_widescreen(a, f"{pfx}_{k}_skip")
+            emit_scale_right_anchored(a, lambda asm: asm.getlocal(2), UI_SCALE, t_obj, t_w)
+            a.label(f"{pfx}_{k}_skip")
+            ins = a.build()
+            rec["code"] = splice_and_relocate(rec["code"], idx + len(pat_gc_base), 0, ins)
+            search_from = idx + len(pat_gc_base) + len(ins)
+        rec["ms"] = max(rec["ms"], 10)
 
     new_abc = ctx.rebuild()
     new_tag_body = abc_prefix + new_abc

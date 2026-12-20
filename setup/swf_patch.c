@@ -913,8 +913,10 @@ static int asm_finish(asm_t *a) {
 #define MN_X                4854
 #define MN_Y                4855
 #define MN_VISIBLE          4850
+#define MN_SCALE            4861
 #define MN_COLOR            139
 #define MN_SCALEX           8829
+#define MN_RIGHT            5083
 #define MN_TEXTURE          7941
 #define MN_TEX_SMOOTH       4910
 #define MN_BILINEAR         14259
@@ -927,7 +929,9 @@ static int asm_finish(asm_t *a) {
 #define MN_ADD_CHILD_AT     27879
 #define MN_GET_CHILD_AT     38107
 #define MN_NUM_CHILDREN     6231
+#define MN_LOCAL_LAYER      27703
 #define MN_MAX_RECT         27716
+#define MN_SAFE_AREA        27717
 #define MN_BG_LAYER         28595
 #define MN_LAYER            27779
 #define MN_PX_BG_LAYER      51280
@@ -936,6 +940,20 @@ static int asm_finish(asm_t *a) {
 #define MN_SIZE             6189
 #define MN_TEMPLATE_VIEW    38812
 #define MN_MSG_WINDOW       60463
+#define MN_HEADER_MENU      32039
+#define MN_SKIP_BTN_CTR     60306
+#define MN_BG_ANIM          7692
+#define MN_BG_BLUR_IMG      54176
+#define MN_BG_OBJ           28652
+#define MN_STORY_IMAGE      7727
+#define MN_UI_CTR           20511
+#define MN_REGION           31905
+#define MN_LAYOUT           27909
+#define MN_KEY_VISUAL       60833
+
+#define LAYER_BG            0
+#define LAYER_TPL_BG        1
+#define LAYER_LOCAL         2
 
 static void emit_maxrect_prop(asm_t *a, uint32_t prop) {
     a_findproperty(a, MN_MAX_RECT);
@@ -943,21 +961,31 @@ static void emit_maxrect_prop(asm_t *a, uint32_t prop) {
     a_getprop(a, prop);
 }
 
-static void emit_layer(asm_t *a, int is_template_view) {
-    if (is_template_view) {
+static void emit_if_widescreen(asm_t *a, const char *skip_lbl) {
+    emit_maxrect_prop(a, MN_WIDTH);
+    a_convert_d(a);
+    a_pushdbl(a, 1200.0);
+    a_br(a, 0x15, skip_lbl); /* iflt */
+}
+
+static void emit_layer(asm_t *a, int layer_kind) {
+    if (layer_kind == LAYER_TPL_BG) {
         a_findproperty(a, MN_TEMPLATE_VIEW);
         a_getprop(a, MN_TEMPLATE_VIEW);
         a_getprop(a, MN_BG_LAYER);
+    } else if (layer_kind == LAYER_LOCAL) {
+        a_findproperty(a, MN_LOCAL_LAYER);
+        a_getprop(a, MN_LOCAL_LAYER);
     } else {
         a_findproperty(a, MN_BG_LAYER);
         a_getprop(a, MN_BG_LAYER);
     }
 }
 
-static void emit_fade_to_dark(asm_t *a, uint32_t img_reg, int is_template_view,
-                              uint32_t t_q, uint32_t t_left, uint32_t t_right) {
+static void emit_fade_to_dark(asm_t *a, uint32_t img_reg, int layer_kind,
+                              uint32_t t_q, uint32_t t_left, uint32_t t_right,
+                              double fade_w) {
     const int32_t dark_rgb = 0x0A0E14;
-    const double fade_w = 180.0;
 
     /* Solid dark backdrop at index 0 spanning maxRect width and banner height */
     a_findpropstrict(a, MN_QUAD);
@@ -967,7 +995,7 @@ static void emit_fade_to_dark(asm_t *a, uint32_t img_reg, int is_template_view,
     a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
     a_getlocal(a, t_q); emit_maxrect_prop(a, MN_X); a_initprop(a, MN_X);
     a_getlocal(a, t_q); a_getlocal(a, img_reg); a_getprop(a, MN_Y); a_initprop(a, MN_Y);
-    emit_layer(a, is_template_view); a_getlocal(a, t_q); a_pushbyte(a, 0); a_callpropvoid(a, MN_ADD_CHILD_AT, 2);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_pushbyte(a, 0); a_callpropvoid(a, MN_ADD_CHILD_AT, 2);
 
     /* Banner left/right edges */
     a_getlocal(a, img_reg); a_getprop(a, MN_X); a_convert_d(a);
@@ -991,7 +1019,7 @@ static void emit_fade_to_dark(asm_t *a, uint32_t img_reg, int is_template_view,
     a_getlocal(a, t_q); a_pushbyte(a, 1); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
     a_getlocal(a, t_q); a_pushbyte(a, 2); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
     a_getlocal(a, t_q); a_pushbyte(a, 3); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
-    emit_layer(a, is_template_view); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
 
     /* Right fade: [t_right + 2 - fade_w .. t_right + 2], alpha 0 -> 1 */
     a_label(a, "right");
@@ -1009,8 +1037,175 @@ static void emit_fade_to_dark(asm_t *a, uint32_t img_reg, int is_template_view,
     a_getlocal(a, t_q); a_pushbyte(a, 1); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
     a_getlocal(a, t_q); a_pushbyte(a, 2); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
     a_getlocal(a, t_q); a_pushbyte(a, 3); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
-    emit_layer(a, is_template_view); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
     a_label(a, "done");
+}
+
+static void emit_fade_to_dark_inset(asm_t *a, uint32_t img_reg, int layer_kind,
+                                    uint32_t t_q, uint32_t t_left, uint32_t t_right,
+                                    double inset, double fade_w) {
+    const int32_t dark_rgb = 0x0A0E14;
+
+    /* Solid dark backdrop at index 0 spanning maxRect width and image height */
+    a_findpropstrict(a, MN_QUAD);
+    emit_maxrect_prop(a, MN_WIDTH);
+    a_getlocal(a, img_reg); a_getprop(a, MN_HEIGHT);
+    a_pushint(a, dark_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); emit_maxrect_prop(a, MN_X); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); a_getlocal(a, img_reg); a_getprop(a, MN_Y); a_initprop(a, MN_Y);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_pushbyte(a, 0); a_callpropvoid(a, MN_ADD_CHILD_AT, 2);
+
+    /* Inner art edges (after inset border on each side) */
+    a_getlocal(a, img_reg); a_getprop(a, MN_X); a_convert_d(a);
+    a_getlocal(a, img_reg); a_getprop(a, MN_WIDTH); a_convert_d(a); a_pushdbl(a, 0.5); a_mul(a);
+    a_sub(a); a_pushdbl(a, inset); a_add(a); a_setlocal(a, t_left);
+    a_getlocal(a, img_reg); a_getprop(a, MN_X); a_convert_d(a);
+    a_getlocal(a, img_reg); a_getprop(a, MN_WIDTH); a_convert_d(a); a_pushdbl(a, 0.5); a_mul(a);
+    a_add(a); a_pushdbl(a, inset); a_sub(a); a_setlocal(a, t_right);
+
+    /* Left solid dark mask [maxRect.x .. t_left + 2] + fade [t_left .. t_left + fade_w] */
+    a_getlocal(a, t_left); emit_maxrect_prop(a, MN_X); a_convert_d(a); a_br(a, 0x17, "i_do_left");
+    a_br(a, 0x10, "i_right");
+    a_label(a, "i_do_left");
+    a_findpropstrict(a, MN_QUAD);
+    a_getlocal(a, t_left); a_pushdbl(a, 2.0); a_add(a); emit_maxrect_prop(a, MN_X); a_convert_d(a); a_sub(a);
+    a_getlocal(a, img_reg); a_getprop(a, MN_HEIGHT);
+    a_pushint(a, dark_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); emit_maxrect_prop(a, MN_X); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); a_getlocal(a, img_reg); a_getprop(a, MN_Y); a_initprop(a, MN_Y);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+    a_findpropstrict(a, MN_QUAD); a_pushdbl(a, fade_w);
+    a_getlocal(a, img_reg); a_getprop(a, MN_HEIGHT);
+    a_pushint(a, dark_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); a_getlocal(a, t_left); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); a_getlocal(a, img_reg); a_getprop(a, MN_Y); a_initprop(a, MN_Y);
+    a_getlocal(a, t_q); a_pushbyte(a, 0); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 1); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 2); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 3); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+
+    /* Right solid dark mask [t_right - 2 .. maxRect.right] + fade [t_right - fade_w .. t_right] */
+    a_label(a, "i_right");
+    emit_maxrect_prop(a, MN_X); a_convert_d(a); emit_maxrect_prop(a, MN_WIDTH); a_convert_d(a); a_add(a);
+    a_getlocal(a, t_right); a_br(a, 0x17, "i_do_right");
+    a_br(a, 0x10, "i_done");
+    a_label(a, "i_do_right");
+    a_findpropstrict(a, MN_QUAD);
+    emit_maxrect_prop(a, MN_X); a_convert_d(a); emit_maxrect_prop(a, MN_WIDTH); a_convert_d(a); a_add(a);
+    a_getlocal(a, t_right); a_pushdbl(a, 2.0); a_sub(a); a_sub(a);
+    a_getlocal(a, img_reg); a_getprop(a, MN_HEIGHT);
+    a_pushint(a, dark_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); a_getlocal(a, t_right); a_pushdbl(a, 2.0); a_sub(a); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); a_getlocal(a, img_reg); a_getprop(a, MN_Y); a_initprop(a, MN_Y);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+    a_findpropstrict(a, MN_QUAD); a_pushdbl(a, fade_w);
+    a_getlocal(a, img_reg); a_getprop(a, MN_HEIGHT);
+    a_pushint(a, dark_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); a_getlocal(a, t_right); a_pushdbl(a, fade_w); a_sub(a); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); a_getlocal(a, img_reg); a_getprop(a, MN_Y); a_initprop(a, MN_Y);
+    a_getlocal(a, t_q); a_pushbyte(a, 0); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 1); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 2); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 3); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+    a_label(a, "i_done");
+}
+
+static void emit_quad_vgrad(asm_t *a, uint32_t t_q, int32_t top_rgb, int32_t bot_rgb) {
+    if (bot_rgb != top_rgb) {
+        a_getlocal(a, t_q); a_pushbyte(a, 0); a_pushint(a, top_rgb); a_callpropvoid(a, MN_SET_VERTEX_COLOR, 2);
+        a_getlocal(a, t_q); a_pushbyte(a, 1); a_pushint(a, top_rgb); a_callpropvoid(a, MN_SET_VERTEX_COLOR, 2);
+        a_getlocal(a, t_q); a_pushbyte(a, 2); a_pushint(a, bot_rgb); a_callpropvoid(a, MN_SET_VERTEX_COLOR, 2);
+        a_getlocal(a, t_q); a_pushbyte(a, 3); a_pushint(a, bot_rgb); a_callpropvoid(a, MN_SET_VERTEX_COLOR, 2);
+    }
+}
+
+static void emit_fade_to_dark_rect_grad(asm_t *a, double left_x, double right_x,
+                                        int layer_kind, uint32_t t_q, double fade_w,
+                                        int32_t top_rgb, int32_t bot_rgb) {
+    a_findpropstrict(a, MN_QUAD);
+    emit_maxrect_prop(a, MN_WIDTH);
+    emit_maxrect_prop(a, MN_HEIGHT);
+    a_pushint(a, top_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); emit_maxrect_prop(a, MN_X); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); emit_maxrect_prop(a, MN_Y); a_initprop(a, MN_Y);
+    emit_quad_vgrad(a, t_q, top_rgb, bot_rgb);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_pushbyte(a, 0); a_callpropvoid(a, MN_ADD_CHILD_AT, 2);
+
+    /* Left solid dark mask [maxRect.x .. left_x + 2] + fade [left_x .. left_x + fade_w] */
+    a_pushdbl(a, left_x); emit_maxrect_prop(a, MN_X); a_convert_d(a); a_br(a, 0x17, "r_do_left");
+    a_br(a, 0x10, "r_right");
+    a_label(a, "r_do_left");
+    a_findpropstrict(a, MN_QUAD);
+    a_pushdbl(a, left_x + 2.0); emit_maxrect_prop(a, MN_X); a_convert_d(a); a_sub(a);
+    emit_maxrect_prop(a, MN_HEIGHT);
+    a_pushint(a, top_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); emit_maxrect_prop(a, MN_X); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); emit_maxrect_prop(a, MN_Y); a_initprop(a, MN_Y);
+    emit_quad_vgrad(a, t_q, top_rgb, bot_rgb);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+    a_findpropstrict(a, MN_QUAD); a_pushdbl(a, fade_w);
+    emit_maxrect_prop(a, MN_HEIGHT);
+    a_pushint(a, top_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); a_pushdbl(a, left_x); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); emit_maxrect_prop(a, MN_Y); a_initprop(a, MN_Y);
+    emit_quad_vgrad(a, t_q, top_rgb, bot_rgb);
+    a_getlocal(a, t_q); a_pushbyte(a, 0); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 1); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 2); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 3); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+
+    /* Right solid dark mask [right_x - 2 .. maxRect.right] + fade [right_x - fade_w .. right_x] */
+    a_label(a, "r_right");
+    emit_maxrect_prop(a, MN_X); a_convert_d(a); emit_maxrect_prop(a, MN_WIDTH); a_convert_d(a); a_add(a);
+    a_pushdbl(a, right_x); a_br(a, 0x17, "r_do_right");
+    a_br(a, 0x10, "r_done");
+    a_label(a, "r_do_right");
+    a_findpropstrict(a, MN_QUAD);
+    emit_maxrect_prop(a, MN_X); a_convert_d(a); emit_maxrect_prop(a, MN_WIDTH); a_convert_d(a); a_add(a);
+    a_pushdbl(a, right_x - 2.0); a_sub(a);
+    emit_maxrect_prop(a, MN_HEIGHT);
+    a_pushint(a, top_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); a_pushdbl(a, right_x - 2.0); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); emit_maxrect_prop(a, MN_Y); a_initprop(a, MN_Y);
+    emit_quad_vgrad(a, t_q, top_rgb, bot_rgb);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+    a_findpropstrict(a, MN_QUAD); a_pushdbl(a, fade_w);
+    emit_maxrect_prop(a, MN_HEIGHT);
+    a_pushint(a, top_rgb);
+    a_constructprop(a, MN_QUAD, 3); a_coerce(a, MN_QUAD); a_setlocal(a, t_q);
+    a_getlocal(a, t_q); a_pushdbl(a, right_x - fade_w); a_initprop(a, MN_X);
+    a_getlocal(a, t_q); emit_maxrect_prop(a, MN_Y); a_initprop(a, MN_Y);
+    emit_quad_vgrad(a, t_q, top_rgb, bot_rgb);
+    a_getlocal(a, t_q); a_pushbyte(a, 0); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 1); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 2); a_pushdbl(a, 0.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    a_getlocal(a, t_q); a_pushbyte(a, 3); a_pushdbl(a, 1.0); a_callpropvoid(a, MN_SET_VERTEX_ALPHA, 2);
+    emit_layer(a, layer_kind); a_getlocal(a, t_q); a_callpropvoid(a, MN_ADD_CHILD, 1);
+    a_label(a, "r_done");
+}
+
+static void emit_fade_to_dark_rect(asm_t *a, double left_x, double right_x,
+                                   int layer_kind, uint32_t t_q, double fade_w) {
+    emit_fade_to_dark_rect_grad(a, left_x, right_x, layer_kind, t_q, fade_w, 0x0A0E14, 0x0A0E14);
+}
+
+static void emit_scale_right_anchored_local(asm_t *a, uint32_t obj_reg, double scale_val, uint32_t t_w) {
+    a_getlocal(a, obj_reg); a_getprop(a, MN_WIDTH); a_convert_d(a); a_setlocal(a, t_w);
+    a_getlocal(a, obj_reg); a_getlocal(a, obj_reg); a_getprop(a, MN_X); a_convert_d(a);
+    a_getlocal(a, t_w); a_pushdbl(a, scale_val - 1.0); a_mul(a); a_sub(a); a_initprop(a, MN_X);
+    a_getlocal(a, obj_reg); a_pushdbl(a, scale_val); a_initprop(a, MN_SCALE);
 }
 
 static int apply_splice(abc_body_t *b, size_t at, size_t del_len, asm_t *a,
@@ -1271,49 +1466,80 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         if (b->ms < 11) b->ms = 11;
     }
 
-    /* 8. StoryBackgroundView.change (#78260) */
+    /* 8. StoryBackgroundView.change (#78260): fill outer backdrop with dark and fade crisp 6x bg edges to dark */
     b = abc_find_body(&ctx, 78260);
     if (!b || b->ec != 0 || b->code_len == 0 || b->code[b->code_len - 1] != 0x47) {
         set_err(err, err_cap, "StoryBackgroundView.change signature mismatch");
         goto cleanup;
     }
     {
-        uint32_t t_bg = b->lc;
-        uint32_t t_tex = b->lc + 1;
-        b->lc += 2;
+        uint32_t t_img = b->lc, t_q = b->lc + 1, t_left = b->lc + 2, t_right = b->lc + 3;
+        b->lc += 4;
         asm_free(&a); asm_init(&a, &ctx);
         a_getlocal(&a, 4); a_getprop(&a, 41); a_pushbyte(&a, 0); a_br(&a, 0x14, "sb_hide");
-        a_getlocal(&a, 4); a_getprop(&a, 75); a_pushbyte(&a, 0); a_getprop(&a, 14);
-        a_coerce(&a, 7810); a_setlocal(&a, t_tex);
+        a_findproperty(&a, MN_STORY_IMAGE); a_getprop(&a, MN_STORY_IMAGE); a_setlocal(&a, t_img);
         a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
-        a_getprop(&a, MN_NUM_CHILDREN); a_pushbyte(&a, 2); a_br(&a, 0x15, "sb_create");
-        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
-        a_pushbyte(&a, 0); a_callprop(&a, MN_GET_CHILD_AT, 1); a_coerce(&a, MN_IMAGE); a_setlocal(&a, t_bg);
-        a_getlocal(&a, t_bg); a_getlocal(&a, t_tex); a_setprop(&a, MN_TEXTURE);
-        a_getlocal(&a, t_bg); a_callpropvoid(&a, 29341, 0); /* readjustSize() */
-        a_br(&a, 0x10, "sb_pos");
-        a_label(&a, "sb_create");
-        a_findpropstrict(&a, MN_IMAGE); a_getlocal(&a, t_tex); a_constructprop(&a, MN_IMAGE, 1);
-        a_coerce(&a, MN_IMAGE); a_setlocal(&a, t_bg);
-        a_getlocal(&a, t_bg); a_getlex(&a, MN_TEXSMOOTH_CLS); a_getprop(&a, MN_BILINEAR); a_initprop(&a, MN_TEX_SMOOTH);
-        a_getlocal(&a, t_bg); a_pushint(&a, 0x888888); a_initprop(&a, MN_COLOR);
-        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
-        a_getlocal(&a, t_bg); a_pushbyte(&a, 0); a_callpropvoid(&a, MN_ADD_CHILD_AT, 2);
-        a_label(&a, "sb_pos");
-        a_getlocal(&a, t_bg); emit_maxrect_prop(&a, MN_X); a_initprop(&a, MN_X);
-        a_getlocal(&a, t_bg); emit_maxrect_prop(&a, MN_Y); a_initprop(&a, MN_Y);
-        a_getlocal(&a, t_bg); emit_maxrect_prop(&a, MN_WIDTH); a_initprop(&a, MN_WIDTH);
-        a_getlocal(&a, t_bg); emit_maxrect_prop(&a, MN_HEIGHT); a_initprop(&a, MN_HEIGHT);
-        a_getlocal(&a, t_bg); a_pushtrue(&a); a_initprop(&a, MN_VISIBLE);
+        a_getprop(&a, MN_NUM_CHILDREN); a_pushbyte(&a, 4); a_br(&a, 0x18, "sb_reuse");
+        a_findpropstrict(&a, MN_QUAD); a_pushdbl(&a, 100.0); a_pushdbl(&a, 100.0); a_pushint(&a, 0x0A0E14);
+        a_constructprop(&a, MN_QUAD, 3); a_coerce(&a, MN_QUAD); a_setlocal(&a, t_q);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getlocal(&a, t_q); a_pushbyte(&a, 0); a_callpropvoid(&a, MN_ADD_CHILD_AT, 2);
+        a_findpropstrict(&a, MN_QUAD); a_pushdbl(&a, 220.0); a_pushdbl(&a, 100.0); a_pushint(&a, 0x0A0E14);
+        a_constructprop(&a, MN_QUAD, 3); a_coerce(&a, MN_QUAD); a_setlocal(&a, t_q);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 0); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_SET_VERTEX_ALPHA, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 1); a_pushdbl(&a, 0.0); a_callpropvoid(&a, MN_SET_VERTEX_ALPHA, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 2); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_SET_VERTEX_ALPHA, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 3); a_pushdbl(&a, 0.0); a_callpropvoid(&a, MN_SET_VERTEX_ALPHA, 2);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getlocal(&a, t_q); a_callpropvoid(&a, MN_ADD_CHILD, 1);
+        a_findpropstrict(&a, MN_QUAD); a_pushdbl(&a, 220.0); a_pushdbl(&a, 100.0); a_pushint(&a, 0x0A0E14);
+        a_constructprop(&a, MN_QUAD, 3); a_coerce(&a, MN_QUAD); a_setlocal(&a, t_q);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 0); a_pushdbl(&a, 0.0); a_callpropvoid(&a, MN_SET_VERTEX_ALPHA, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 1); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_SET_VERTEX_ALPHA, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 2); a_pushdbl(&a, 0.0); a_callpropvoid(&a, MN_SET_VERTEX_ALPHA, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 3); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_SET_VERTEX_ALPHA, 2);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getlocal(&a, t_q); a_callpropvoid(&a, MN_ADD_CHILD, 1);
+        a_label(&a, "sb_reuse");
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_pushbyte(&a, 0); a_callprop(&a, MN_GET_CHILD_AT, 1); a_setlocal(&a, t_q);
+        a_getlocal(&a, t_q); emit_maxrect_prop(&a, MN_X); a_initprop(&a, MN_X);
+        a_getlocal(&a, t_q); emit_maxrect_prop(&a, MN_Y); a_initprop(&a, MN_Y);
+        a_getlocal(&a, t_q); emit_maxrect_prop(&a, MN_WIDTH); a_initprop(&a, MN_WIDTH);
+        a_getlocal(&a, t_q); emit_maxrect_prop(&a, MN_HEIGHT); a_initprop(&a, MN_HEIGHT);
+        a_getlocal(&a, t_q); a_pushtrue(&a); a_initprop(&a, MN_VISIBLE);
+        a_getlocal(&a, t_img); a_getprop(&a, MN_X); a_convert_d(&a);
+        a_getlocal(&a, t_img); a_getprop(&a, MN_WIDTH); a_convert_d(&a); a_pushdbl(&a, 0.5); a_mul(&a); a_sub(&a); a_setlocal(&a, t_left);
+        a_getlocal(&a, t_img); a_getprop(&a, MN_X); a_convert_d(&a);
+        a_getlocal(&a, t_img); a_getprop(&a, MN_WIDTH); a_convert_d(&a); a_pushdbl(&a, 0.5); a_mul(&a); a_add(&a); a_setlocal(&a, t_right);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_pushbyte(&a, 2); a_callprop(&a, MN_GET_CHILD_AT, 1); a_setlocal(&a, t_q);
+        a_getlocal(&a, t_left); emit_maxrect_prop(&a, MN_X); a_convert_d(&a); a_br(&a, 0x17, "sb_show_l");
+        a_getlocal(&a, t_q); a_pushfalse(&a); a_initprop(&a, MN_VISIBLE);
+        a_br(&a, 0x10, "sb_check_r");
+        a_label(&a, "sb_show_l");
+        a_getlocal(&a, t_q); a_getlocal(&a, t_left); a_pushdbl(&a, 2.0); a_sub(&a); a_initprop(&a, MN_X);
+        a_getlocal(&a, t_q); a_getlocal(&a, t_img); a_getprop(&a, MN_Y); a_initprop(&a, MN_Y);
+        a_getlocal(&a, t_q); a_pushdbl(&a, 220.0); a_initprop(&a, MN_WIDTH);
+        a_getlocal(&a, t_q); a_getlocal(&a, t_img); a_getprop(&a, MN_HEIGHT); a_initprop(&a, MN_HEIGHT);
+        a_getlocal(&a, t_q); a_pushtrue(&a); a_initprop(&a, MN_VISIBLE);
+        a_label(&a, "sb_check_r");
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_pushbyte(&a, 3); a_callprop(&a, MN_GET_CHILD_AT, 1); a_setlocal(&a, t_q);
+        emit_maxrect_prop(&a, MN_X); a_convert_d(&a); emit_maxrect_prop(&a, MN_WIDTH); a_convert_d(&a); a_add(&a);
+        a_getlocal(&a, t_right); a_br(&a, 0x17, "sb_show_r");
+        a_getlocal(&a, t_q); a_pushfalse(&a); a_initprop(&a, MN_VISIBLE);
+        a_br(&a, 0x10, "sb_done");
+        a_label(&a, "sb_show_r");
+        a_getlocal(&a, t_q); a_getlocal(&a, t_right); a_pushdbl(&a, 218.0); a_sub(&a); a_initprop(&a, MN_X);
+        a_getlocal(&a, t_q); a_getlocal(&a, t_img); a_getprop(&a, MN_Y); a_initprop(&a, MN_Y);
+        a_getlocal(&a, t_q); a_pushdbl(&a, 220.0); a_initprop(&a, MN_WIDTH);
+        a_getlocal(&a, t_q); a_getlocal(&a, t_img); a_getprop(&a, MN_HEIGHT); a_initprop(&a, MN_HEIGHT);
+        a_getlocal(&a, t_q); a_pushtrue(&a); a_initprop(&a, MN_VISIBLE);
         a_br(&a, 0x10, "sb_done");
         a_label(&a, "sb_hide");
         a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
-        a_getprop(&a, MN_NUM_CHILDREN); a_pushbyte(&a, 2); a_br(&a, 0x15, "sb_done");
-        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
-        a_pushbyte(&a, 0); a_callprop(&a, MN_GET_CHILD_AT, 1); a_pushfalse(&a); a_initprop(&a, MN_VISIBLE);
+        a_getprop(&a, MN_NUM_CHILDREN); a_pushbyte(&a, 4); a_br(&a, 0x15, "sb_done");
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_pushbyte(&a, 0); a_callprop(&a, MN_GET_CHILD_AT, 1); a_pushfalse(&a); a_initprop(&a, MN_VISIBLE);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_pushbyte(&a, 2); a_callprop(&a, MN_GET_CHILD_AT, 1); a_pushfalse(&a); a_initprop(&a, MN_VISIBLE);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_pushbyte(&a, 3); a_callprop(&a, MN_GET_CHILD_AT, 1); a_pushfalse(&a); a_initprop(&a, MN_VISIBLE);
         a_label(&a, "sb_done");
         if (!apply_splice(b, b->code_len - 1, 0, &a, err, err_cap)) goto cleanup;
-        if (b->ms < 6) b->ms = 6;
+        if (b->ms < 8) b->ms = 8;
     }
 
     /* 9. EncyclopediaTopView.run (#65466) */
@@ -1335,7 +1561,7 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         uint32_t base = b->lc;
         b->lc += 3;
         asm_free(&a); asm_init(&a, &ctx);
-        emit_fade_to_dark(&a, 1, 1, base, base + 1, base + 2);
+        emit_fade_to_dark(&a, 1, LAYER_TPL_BG, base, base + 1, base + 2, 180.0);
         if (!apply_splice(b, off + plen, 0, &a, err, err_cap)) goto cleanup;
         if (b->ms < 13) b->ms = 13;
     }
@@ -1350,44 +1576,356 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         uint32_t base = b->lc;
         b->lc += 3;
         asm_free(&a); asm_init(&a, &ctx);
-        emit_fade_to_dark(&a, 2, 0, base, base + 1, base + 2);
+        emit_fade_to_dark(&a, 2, LAYER_BG, base, base + 1, base + 2, 180.0);
         if (!apply_splice(b, b->code_len - 1, 0, &a, err, err_cap)) goto cleanup;
         if (b->ms < 8) b->ms = 8;
     }
 
-    /* 11. TitleView.run (#79080) */
+    /* 11. TitleView.run (#79080): dark backdrop + fade 1440px keyVisualAnimation edges to dark */
     b = abc_find_body(&ctx, 79080);
     if (!b || b->ec != 0) { set_err(err, err_cap, "TitleView.run missing"); goto cleanup; }
     {
         buf_t pat = {0};
-        buf_push(&pat, 0x5E); buf_append_u30(&pat, 27703);
-        buf_push(&pat, 0x66); buf_append_u30(&pat, 27703);
         buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_BG_LAYER);
         buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_LAYER);
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_KEY_VISUAL);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_KEY_VISUAL);
         buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD); buf_push(&pat, 0x01);
         int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off,
-                                    "TitleView.run backgroundLayer addChild", err, err_cap);
+                                    "TitleView.run keyVisualAnimation addChild", err, err_cap);
         size_t plen = pat.len;
         buf_free(&pat);
         if (!f) goto cleanup;
 
         uint32_t t_q = b->lc++;
         asm_free(&a); asm_init(&a, &ctx);
-        a_findpropstrict(&a, MN_QUAD);
-        emit_maxrect_prop(&a, MN_WIDTH);
-        emit_maxrect_prop(&a, MN_HEIGHT);
-        a_pushint(&a, 0x1684C8);
-        a_constructprop(&a, MN_QUAD, 3); a_coerce(&a, MN_QUAD); a_setlocal(&a, t_q);
-        a_getlocal(&a, t_q); emit_maxrect_prop(&a, MN_X); a_initprop(&a, MN_X);
-        a_getlocal(&a, t_q); emit_maxrect_prop(&a, MN_Y); a_initprop(&a, MN_Y);
-        a_getlocal(&a, t_q); a_pushbyte(&a, 0); a_pushint(&a, 0x136EB0); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
-        a_getlocal(&a, t_q); a_pushbyte(&a, 1); a_pushint(&a, 0x136EB0); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
-        a_getlocal(&a, t_q); a_pushbyte(&a, 2); a_pushint(&a, 0x50739E); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
-        a_getlocal(&a, t_q); a_pushbyte(&a, 3); a_pushint(&a, 0x50739E); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
-        a_findproperty(&a, MN_BG_LAYER); a_getprop(&a, MN_BG_LAYER);
-        a_getlocal(&a, t_q); a_pushbyte(&a, 0); a_callpropvoid(&a, MN_ADD_CHILD_AT, 2);
+        emit_fade_to_dark_rect_grad(&a, -180.0, 1260.0, LAYER_BG, t_q, 110.0, 0x114A82, 0x2B385C);
         if (!apply_splice(b, off + plen, 0, &a, err, err_cap)) goto cleanup;
         if (b->ms < 10) b->ms = 10;
+    }
+
+    /* 12. QuestLikeSceneTemplateView.pixelArtBackgroundLoaded (#85218) */
+    b = abc_find_body(&ctx, 85218);
+    if (!b || b->ec != 0 || b->code_len == 0 || b->code[b->code_len - 1] != 0x47) {
+        set_err(err, err_cap, "QuestLikeSceneTemplateView.pixelArtBackgroundLoaded signature mismatch");
+        goto cleanup;
+    }
+    {
+        uint32_t base = b->lc; b->lc += 3;
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_fade_to_dark(&a, 2, LAYER_BG, base, base + 1, base + 2, 220.0);
+        if (!apply_splice(b, b->code_len - 1, 0, &a, err, err_cap)) goto cleanup;
+        if (b->ms < 8) b->ms = 8;
+    }
+
+    /* 13. ShopLikeSceneTemplateView.backgroundImageLoaded (#85256) */
+    b = abc_find_body(&ctx, 85256);
+    if (!b || b->ec != 0 || b->code_len == 0 || b->code[b->code_len - 1] != 0x47) {
+        set_err(err, err_cap, "ShopLikeSceneTemplateView.backgroundImageLoaded signature mismatch");
+        goto cleanup;
+    }
+    {
+        uint32_t base = b->lc; b->lc += 3;
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_fade_to_dark(&a, 2, LAYER_TPL_BG, base, base + 1, base + 2, 220.0);
+        if (!apply_splice(b, b->code_len - 1, 0, &a, err, err_cap)) goto cleanup;
+        if (b->ms < 8) b->ms = 8;
+    }
+
+    /* 14. RichShopBackgroundView.backgroundAnimationLoaded (#85266) */
+    b = abc_find_body(&ctx, 85266);
+    if (!b || b->ec != 0) { set_err(err, err_cap, "RichShopBackgroundView missing"); goto cleanup; }
+    {
+        buf_t pat = {0};
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_BG_LAYER);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_LAYER);
+        buf_push(&pat, 0xD1); buf_push(&pat, 0x24); buf_push(&pat, 0x00);
+        buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD_AT); buf_push(&pat, 0x02);
+        int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off,
+                                    "RichShopBackgroundView addChildAt", err, err_cap);
+        size_t plen = pat.len; buf_free(&pat); if (!f) goto cleanup;
+        uint32_t t_q = b->lc++;
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_fade_to_dark_rect(&a, -180.0, 1260.0, LAYER_BG, t_q, 220.0);
+        if (!apply_splice(b, off + plen, 0, &a, err, err_cap)) goto cleanup;
+        if (b->ms < 10) b->ms = 10;
+    }
+
+    /* 15. ShopLikeSceneTemplateView.run (#85242) */
+    b = abc_find_body(&ctx, 85242);
+    if (!b || b->ec != 0) { set_err(err, err_cap, "ShopLikeSceneTemplateView.run missing"); goto cleanup; }
+    {
+        buf_t pat = {0};
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_TEMPLATE_VIEW);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_TEMPLATE_VIEW);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_LAYER);
+        buf_push(&pat, 0x62); buf_push(&pat, 0x0B);
+        buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD); buf_push(&pat, 0x01);
+        int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off,
+                                    "ShopLikeSceneTemplateView.run bg addChild", err, err_cap);
+        size_t plen = pat.len; buf_free(&pat); if (!f) goto cleanup;
+        uint32_t t_q = b->lc++;
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_fade_to_dark_rect(&a, -180.0, 1260.0, LAYER_TPL_BG, t_q, 220.0);
+        if (!apply_splice(b, off + plen, 0, &a, err, err_cap)) goto cleanup;
+        if (b->ms < 10) b->ms = 10;
+    }
+
+    /* 16 & 17. Centered templateView.backgroundLayer images in local1 */
+    {
+        static const struct { uint32_t mid; const char *lbl; double inset; double fade_w; } specs[] = {
+            { 68243, "EventTopSceneView.run",          180.0, 200.0 },
+            { 68048, "SideStoryEventSelectView.run",   180.0, 200.0 },
+            { 63377, "EpisodeCharacterSelectView.run",   0.0, 220.0 },
+            { 64797, "CharacterQuestSelectView.run",     0.0, 220.0 },
+            { 64843, "CharacterVoiceSceneView.run",      0.0, 220.0 },
+        };
+        buf_t pat = {0};
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_TEMPLATE_VIEW);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_TEMPLATE_VIEW);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_LAYER);
+        buf_push(&pat, 0xD1);
+        buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD); buf_push(&pat, 0x01);
+        for (size_t i = 0; i < sizeof(specs) / sizeof(specs[0]); i++) {
+            b = abc_find_body(&ctx, specs[i].mid);
+            if (!b || b->ec != 0) { buf_free(&pat); set_err(err, err_cap, "%s missing", specs[i].lbl); goto cleanup; }
+            int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off, specs[i].lbl, err, err_cap);
+            if (!f) { buf_free(&pat); goto cleanup; }
+            uint32_t base = b->lc; b->lc += 3;
+            asm_free(&a); asm_init(&a, &ctx);
+            if (specs[i].inset > 0.0)
+                emit_fade_to_dark_inset(&a, 1, LAYER_TPL_BG, base, base + 1, base + 2, specs[i].inset, specs[i].fade_w);
+            else
+                emit_fade_to_dark(&a, 1, LAYER_TPL_BG, base, base + 1, base + 2, specs[i].fade_w);
+            if (!apply_splice(b, off + pat.len, 0, &a, err, err_cap)) { buf_free(&pat); goto cleanup; }
+            if (b->ms < 11) b->ms = 11;
+        }
+        buf_free(&pat);
+    }
+
+    /* 18. MultiBattleRoomView.run (#61247) & PartySelectView.run (#74913) */
+    {
+        static const struct { uint32_t mid; const char *lbl; } specs[] = {
+            { 61247, "MultiBattleRoomView.run" },
+            { 74913, "PartySelectView.run" },
+        };
+        buf_t pat = {0};
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_LOCAL_LAYER);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_LOCAL_LAYER);
+        buf_push(&pat, 0xD1); buf_push(&pat, 0x24); buf_push(&pat, 0x00);
+        buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD_AT); buf_push(&pat, 0x02);
+        for (size_t i = 0; i < sizeof(specs) / sizeof(specs[0]); i++) {
+            b = abc_find_body(&ctx, specs[i].mid);
+            if (!b || b->ec != 0) { buf_free(&pat); set_err(err, err_cap, "%s missing", specs[i].lbl); goto cleanup; }
+            int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off, specs[i].lbl, err, err_cap);
+            if (!f) { buf_free(&pat); goto cleanup; }
+            uint32_t base = b->lc; b->lc += 3;
+            asm_free(&a); asm_init(&a, &ctx);
+            emit_fade_to_dark(&a, 1, LAYER_LOCAL, base, base + 1, base + 2, 220.0);
+            if (!apply_splice(b, off + pat.len, 0, &a, err, err_cap)) { buf_free(&pat); goto cleanup; }
+            if (b->ms < 13) b->ms = 13;
+        }
+        buf_free(&pat);
+    }
+
+    /* 19. CharacterInformationView.run (#64759) */
+    b = abc_find_body(&ctx, 64759);
+    if (!b || b->ec != 0) { set_err(err, err_cap, "CharacterInformationView missing"); goto cleanup; }
+    {
+        buf_t pat = {0};
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_LOCAL_LAYER);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_LOCAL_LAYER);
+        buf_push(&pat, 0xD1);
+        buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD); buf_push(&pat, 0x01);
+        int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off,
+                                    "CharacterInformationView.run bg", err, err_cap);
+        size_t plen = pat.len; buf_free(&pat); if (!f) goto cleanup;
+        uint32_t t_q = b->lc++;
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_fade_to_dark_rect(&a, -180.0, 1260.0, LAYER_LOCAL, t_q, 220.0);
+        if (!apply_splice(b, off + plen, 0, &a, err, err_cap)) goto cleanup;
+        if (b->ms < 10) b->ms = 10;
+    }
+
+    /* 20. PlayerProfileView.run (#75447) */
+    b = abc_find_body(&ctx, 75447);
+    if (!b || b->ec != 0) { set_err(err, err_cap, "PlayerProfileView missing"); goto cleanup; }
+    {
+        buf_t pat = {0};
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_BG_LAYER);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_LAYER);
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_BG_OBJ);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_OBJ);
+        buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD); buf_push(&pat, 0x01);
+        int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off,
+                                    "PlayerProfileView.run bg", err, err_cap);
+        size_t plen = pat.len; buf_free(&pat); if (!f) goto cleanup;
+        uint32_t t_img = b->lc, t_b = b->lc + 1; b->lc += 4;
+        asm_free(&a); asm_init(&a, &ctx);
+        a_findproperty(&a, MN_BG_OBJ); a_getprop(&a, MN_BG_OBJ); a_setlocal(&a, t_img);
+        emit_fade_to_dark(&a, t_img, LAYER_BG, t_b, t_b + 1, t_b + 2, 220.0);
+        if (!apply_splice(b, off + plen, 0, &a, err, err_cap)) goto cleanup;
+        if (b->ms < 12) b->ms = 12;
+    }
+
+    /* 21. 1440px (x=-180) event top/quest select views on templateView.backgroundLayer */
+    {
+        static const struct { uint32_t mid; int kind; uint32_t prop; uint8_t reg; const char *lbl; } evs[] = {
+            { 66624, 0, 0,              0,    "AdventEventQuestSelectView" },
+            { 66683, 1, MN_BG_ANIM,     0,    "CarnivalEventFolderSelectView" },
+            { 66807, 1, MN_BG_ANIM,     0,    "CarnivalEventQuestSelectView" },
+            { 67358, 2, 0,              0xD2, "RaidEventTopView" },
+            { 67428, 1, MN_BG_BLUR_IMG, 0,    "RankingEventQuestSelectView" },
+            { 67532, 3, MN_BG_ANIM,     0xD3, "RushEventQuestSelectView" },
+            { 67800, 3, MN_BG_ANIM,     0xD2, "RushEventTopView" },
+            { 67970, 3, MN_BG_ANIM,     0xD2, "ScoreAttackEventQuestSelectView" },
+            { 68106, 1, MN_BG_ANIM,     0,    "SoloTimeAttackEventQuestSelectView" },
+            { 68333, 1, MN_BG_ANIM,     0,    "WorldStoryEventQuestSelectBaseView" },
+        };
+        for (size_t i = 0; i < sizeof(evs) / sizeof(evs[0]); i++) {
+            b = abc_find_body(&ctx, evs[i].mid);
+            if (!b || b->ec != 0) { set_err(err, err_cap, "%s missing", evs[i].lbl); goto cleanup; }
+            buf_t pat = {0};
+            if (evs[i].kind == 0) {
+                buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_TEMPLATE_VIEW);
+                buf_push(&pat, 0x66); buf_append_u30(&pat, MN_TEMPLATE_VIEW);
+                buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_LAYER);
+                buf_push(&pat, 0xD3); buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD); buf_push(&pat, 0x01);
+            } else if (evs[i].kind == 1) {
+                buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_TEMPLATE_VIEW);
+                buf_push(&pat, 0x66); buf_append_u30(&pat, MN_TEMPLATE_VIEW);
+                buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_LAYER);
+                buf_push(&pat, 0x5E); buf_append_u30(&pat, evs[i].prop);
+                buf_push(&pat, 0x66); buf_append_u30(&pat, evs[i].prop);
+                buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD); buf_push(&pat, 0x01);
+            } else if (evs[i].kind == 2) {
+                buf_push(&pat, evs[i].reg);
+                buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_LAYER);
+                buf_push(&pat, 0x62); buf_push(&pat, 0x04);
+                buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD); buf_push(&pat, 0x01);
+            } else {
+                buf_push(&pat, evs[i].reg);
+                buf_push(&pat, 0x66); buf_append_u30(&pat, MN_BG_LAYER);
+                buf_push(&pat, 0x5E); buf_append_u30(&pat, evs[i].prop);
+                buf_push(&pat, 0x66); buf_append_u30(&pat, evs[i].prop);
+                buf_push(&pat, 0x4F); buf_append_u30(&pat, MN_ADD_CHILD); buf_push(&pat, 0x01);
+            }
+            int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off, evs[i].lbl, err, err_cap);
+            size_t plen = pat.len; buf_free(&pat); if (!f) goto cleanup;
+            uint32_t t_q = b->lc++;
+            asm_free(&a); asm_init(&a, &ctx);
+            emit_fade_to_dark_rect(&a, -180.0, 1260.0, LAYER_TPL_BG, t_q, 220.0);
+            if (!apply_splice(b, off + plen, 0, &a, err, err_cap)) goto cleanup;
+            if (b->ms < 10) b->ms = 10;
+        }
+    }
+
+    /* 22. Widescreen UI scaling (applied when maxRect.width > 1200) */
+    const double ui_scale = 1.45;
+
+    /* 23. HomeRankPointGaugeView.run (#72312): scale rank circle + name 1.45x */
+    b = abc_find_body(&ctx, 72312);
+    if (!b || b->ec != 0 || b->code_len == 0 || b->code[b->code_len - 1] != 0x47) {
+        set_err(err, err_cap, "HomeRankPointGaugeView.run signature mismatch");
+        goto cleanup;
+    }
+    {
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_if_widescreen(&a, "hrpg_skip");
+        a_findproperty(&a, MN_LAYOUT); a_getprop(&a, MN_LAYOUT); a_pushdbl(&a, ui_scale); a_initprop(&a, MN_SCALE);
+        a_label(&a, "hrpg_skip");
+        if (!apply_splice(b, b->code_len - 1, 0, &a, err, err_cap)) goto cleanup;
+        if (b->ms < 10) b->ms = 10;
+    }
+
+    /* 25. PauseButtonView (#60892): scale in-game pause button 1.5x */
+    b = abc_find_body(&ctx, 60892);
+    if (!b || b->ec != 0) { set_err(err, err_cap, "PauseButtonView missing"); goto cleanup; }
+    {
+        const double pause_scale = 1.5;
+        buf_t pat = {0};
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, 49865);
+        buf_push(&pat, 0x62); buf_push(&pat, 0x07);
+        buf_push(&pat, 0x68); buf_append_u30(&pat, 49865);
+        int f = find_unique_pattern(b->code, b->code_len, pat.data, pat.len, &off,
+                                    "PauseButtonView buttonAnimation", err, err_cap);
+        size_t plen = pat.len; buf_free(&pat); if (!f) goto cleanup;
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_if_widescreen(&a, "pb_skip");
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_pushdbl(&a, pause_scale); a_initprop(&a, MN_SCALE);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
+        emit_maxrect_prop(&a, MN_X); a_convert_d(&a); a_pushdbl(&a, 1.0 - pause_scale); a_mul(&a); a_initprop(&a, MN_X);
+        a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
+        a_pushdbl(&a, 113.0 * (1.0 - pause_scale) + 18.0); a_initprop(&a, MN_Y);
+        a_label(&a, "pb_skip");
+        if (!apply_splice(b, off + plen, 0, &a, err, err_cap)) goto cleanup;
+        if (b->ms < 8) b->ms = 8;
+    }
+
+    /* 26. StoryQuestView.run (#78246): scale Skip button 1.45x right-aligned */
+    b = abc_find_body(&ctx, 78246);
+    if (!b || b->ec != 0) { set_err(err, err_cap, "StoryQuestView.run missing"); goto cleanup; }
+    {
+        buf_t pat = {0};
+        buf_push(&pat, 0x46); buf_append_u30(&pat, 60320); buf_push(&pat, 0x02);
+        buf_push(&pat, 0x80); buf_append_u30(&pat, 60317);
+        buf_push(&pat, 0x4F); buf_append_u30(&pat, 60321); buf_push(&pat, 0x02);
+        size_t found_at = SIZE_MAX;
+        for (size_t i = 0; i + pat.len <= b->code_len; i++) {
+            if (memcmp(b->code + i, pat.data, pat.len) == 0) { found_at = i; break; }
+        }
+        size_t plen = pat.len; buf_free(&pat);
+        if (found_at == SIZE_MAX) { set_err(err, err_cap, "StoryQuestView skip_button constraint missing"); goto cleanup; }
+        uint32_t t_obj = b->lc, t_w = b->lc + 1; b->lc += 2;
+        asm_free(&a); asm_init(&a, &ctx);
+        emit_if_widescreen(&a, "sqsk_skip");
+        a_findproperty(&a, MN_SKIP_BTN_CTR); a_getprop(&a, MN_SKIP_BTN_CTR); a_setlocal(&a, t_obj);
+        emit_scale_right_anchored_local(&a, t_obj, ui_scale, t_w);
+        a_label(&a, "sqsk_skip");
+        if (!apply_splice(b, found_at + plen, 0, &a, err, err_cap)) goto cleanup;
+        if (b->ms < 13) b->ms = 13;
+    }
+
+    /* 27. GachaBallMovieView.run (#70442) & TutorialGachaBallMovieView.run (#79132) */
+    {
+        int iok = 1;
+        uint32_t i1080 = abc_int_idx(&ctx, 1080, &iok);
+        if (!iok) { set_err(err, err_cap, "OOM"); goto cleanup; }
+        buf_t pat = {0};
+        buf_push(&pat, 0xD2); buf_push(&pat, 0xD2);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_X);
+        buf_push(&pat, 0x5E); buf_append_u30(&pat, MN_MAX_RECT);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_MAX_RECT);
+        buf_push(&pat, 0x66); buf_append_u30(&pat, MN_RIGHT);
+        buf_push(&pat, 0x2D); buf_append_u30(&pat, i1080);
+        buf_push(&pat, 0xA1); buf_push(&pat, 0xA0); buf_push(&pat, 0x75);
+        buf_push(&pat, 0x68); buf_append_u30(&pat, MN_X);
+
+        static const struct { uint32_t mid; int count; const char *lbl; } gs[] = {
+            { 70442, 2, "GachaBallMovieView" },
+            { 79132, 1, "TutorialGachaBallMovieView" },
+        };
+        for (size_t g = 0; g < sizeof(gs) / sizeof(gs[0]); g++) {
+            b = abc_find_body(&ctx, gs[g].mid);
+            if (!b || b->ec != 0) { buf_free(&pat); set_err(err, err_cap, "%s missing", gs[g].lbl); goto cleanup; }
+            uint32_t t_w = b->lc++;
+            size_t sfrom = 0;
+            for (int k = 0; k < gs[g].count; k++) {
+                size_t found_at = SIZE_MAX;
+                for (size_t i = sfrom; i + pat.len <= b->code_len; i++) {
+                    if (memcmp(b->code + i, pat.data, pat.len) == 0) { found_at = i; break; }
+                }
+                if (found_at == SIZE_MAX) { buf_free(&pat); set_err(err, err_cap, "%s skip #%d missing", gs[g].lbl, k); goto cleanup; }
+                asm_free(&a); asm_init(&a, &ctx);
+                emit_if_widescreen(&a, "gcsk_skip");
+                emit_scale_right_anchored_local(&a, 2, ui_scale, t_w);
+                a_label(&a, "gcsk_skip");
+                if (!apply_splice(b, found_at + pat.len, 0, &a, err, err_cap)) { buf_free(&pat); goto cleanup; }
+                sfrom = found_at + pat.len + a.code.len;
+            }
+            if (b->ms < 10) b->ms = 10;
+        }
+        buf_free(&pat);
     }
 
     /* Rebuild DoABC tag 323 and splice back into SWF */
