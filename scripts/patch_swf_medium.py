@@ -1872,7 +1872,8 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
     a_notif.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(15)
     a_notif.getlocal(15).findproperty(MN_LAYER).getproperty(MN_LAYER).getproperty(MN_X).convert_d().pushdbl_val(2.0).subtract().convert_d().setproperty(MN_X)
     a_notif.getlocal(15).getlocal(2).getproperty(MN_Y).setproperty(MN_Y)
-    a_notif.getlocal(15).pushfalse().setproperty(MN_VISIBLE)
+    # Keep clipQuad.visible = true! Starling's set_mask hides it via _hasVisibleArea = false,
+    # whereas visible = false makes hitTestMask() return false and blocks ALL notification clicks.
     a_notif.findproperty(MN_PARENT_LAYER).getproperty(MN_PARENT_LAYER).getlocal(15).callpropvoid(MN_ADD_CHILD, 1)
     a_notif.findproperty(MN_LAYER).getproperty(MN_LAYER).getlocal(15).setproperty(MN_MASK)
     a_notif.label("notif_x_skip")
@@ -2074,6 +2075,62 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0) -> bytes:
     parse_instructions(rec["code"])
     rec["lc"] = max(rec["lc"], 14)
     rec["ms"] = max(rec["ms"], 12)
+
+    # ── Local-only debug flag hooks (backed by ane-kakao/debug_ui.c) ────────
+    # Disabled/transparent unless starpoint.ini has debug_ui=1 (or WF_DEBUG_UI=1),
+    # in which case the floating Win32 Debug Tools panel (F9) drives both live.
+    MN_KAKAO_EXT = 2770          # com.sesisoft.kakaoGameSdk.KakaoGameSdkExtension
+    MN_EXT_CTX = 2593            # flash.external.ExtensionContext
+    MN_GET_INSTANCE = 2595       # getInstance
+    MN_EXT_CALL = 2591           # call
+    MN_GAME_SPEED_RATE = 25474   # gameSpeedRate
+    MN_DEBUG_SPEED_RATE = 37674  # debugSpeedRate
+    MN_SHOW_DEBUG_FRAME = 62994  # showDebugFrame
+
+    # 1) UpdateTransmission speed getter (#44499):
+    #    return gameSpeedRate * debugSpeedRate * clamp(WF_DEBUG_GET_SPEED(), 0.05, 10.0)
+    rec_spd = ctx.body_by_mid[44499]
+    orig_spd = bytes.fromhex("d0 30 5e 82 c7 01 66 82 c7 01 5e aa a6 02 66 aa a6 02 a2 48")
+    assert rec_spd["code"] == orig_spd, f"Unexpected #44499 bytecode: {rec_spd['code'].hex()}"
+    a_spd = Asm(ctx)
+    a_spd.getlocal(0).emit(b"\x30")  # pushscope
+    a_spd.findproperty(MN_GAME_SPEED_RATE).getproperty(MN_GAME_SPEED_RATE)
+    a_spd.findproperty(MN_DEBUG_SPEED_RATE).getproperty(MN_DEBUG_SPEED_RATE)
+    a_spd.multiply().convert_d().setlocal(1)
+    a_spd.getlex(MN_KAKAO_EXT).callproperty(MN_GET_INSTANCE, 0).coerce(MN_EXT_CTX).setlocal(2)
+    a_spd.getlocal(2).pushnull().ifeq("dbg_spd_ret")
+    a_spd.getlocal(2).pushstr("WF_DEBUG_GET_SPEED").callproperty(MN_EXT_CALL, 1).convert_d().setlocal(3)
+    a_spd.getlocal(3).pushdbl_val(0.05).branch(0x0F, "dbg_spd_ret")  # ifnge -> skip NaN / < 0.05
+    a_spd.getlocal(3).pushdbl_val(10.0).branch(0x0D, "dbg_spd_ret")  # ifnle -> skip NaN / > 10.0
+    a_spd.getlocal(1).getlocal(3).multiply().convert_d().setlocal(1)
+    a_spd.label("dbg_spd_ret")
+    a_spd.getlocal(1).returnvalue()
+    rec_spd["code"] = a_spd.build()
+    parse_instructions(rec_spd["code"])
+    rec_spd["lc"] = max(rec_spd["lc"], 4)
+    rec_spd["ms"] = max(rec_spd["ms"], 4)
+
+    # 2) RichText layout useDebug check (#86840):
+    #    if (layoutManager.useDebug == true || Boolean(WF_DEBUG_GET_WIREFRAME()) == true) showDebugFrame();
+    rec_rt = ctx.body_by_mid[86840]
+    pat_rt = bytes.fromhex("26 14 09 00 00 5e 92 ec 03 4f 92 ec 03 00")
+    pos_rt = find_pattern(rec_rt["code"], pat_rt, "#86840 useDebug showDebugFrame")
+    a_rt = Asm(ctx)
+    a_rt.pushtrue().ifeq("rt_dbg_show")
+    a_rt.getlex(MN_KAKAO_EXT).callproperty(MN_GET_INSTANCE, 0).coerce(MN_EXT_CTX)
+    a_rt.dup().pushnull().ifeq("rt_dbg_skip_pop")
+    a_rt.pushstr("WF_DEBUG_GET_WIREFRAME").callproperty(MN_EXT_CALL, 1).emit(b"\x76")  # convert_b
+    a_rt.pushtrue().ifeq("rt_dbg_show")
+    a_rt.jump("rt_dbg_after")
+    a_rt.label("rt_dbg_skip_pop")
+    a_rt.pop()
+    a_rt.jump("rt_dbg_after")
+    a_rt.label("rt_dbg_show")
+    a_rt.findproperty(MN_SHOW_DEBUG_FRAME).callpropvoid(MN_SHOW_DEBUG_FRAME, 0)
+    a_rt.label("rt_dbg_after")
+    rec_rt["code"] = splice_and_relocate(rec_rt["code"], pos_rt, len(pat_rt), a_rt.build())
+    parse_instructions(rec_rt["code"])
+    rec_rt["ms"] = max(rec_rt["ms"], 10)
 
     new_abc = ctx.rebuild()
     new_tag_body = abc_prefix + new_abc

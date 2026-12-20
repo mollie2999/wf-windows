@@ -2718,7 +2718,7 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         a_getlocal(&a, 15); a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getprop(&a, MN_X); a_convert_d(&a);
         a_pushdbl(&a, 2.0); a_sub(&a); a_convert_d(&a); a_setprop(&a, MN_X);
         a_getlocal(&a, 15); a_getlocal(&a, 2); a_getprop(&a, MN_Y); a_setprop(&a, MN_Y);
-        a_getlocal(&a, 15); a_pushfalse(&a); a_setprop(&a, MN_VISIBLE);
+        /* Keep clipQuad.visible = true so hitTestMask() allows notification clicks. */
         a_findproperty(&a, MN_PARENT_LAYER); a_getprop(&a, MN_PARENT_LAYER); a_getlocal(&a, 15); a_callpropvoid(&a, MN_ADD_CHILD, 1);
         a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_getlocal(&a, 15); a_setprop(&a, MN_MASK);
         a_label(&a, "notif_x_skip");
