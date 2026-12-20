@@ -327,7 +327,6 @@ static int download_archive_to_file(
     const download_job_t *job,
     uint32_t idx,
     const wchar_t *tmp_wpath,
-    ULONGLONG job_start_ms,
     double base_progress,
     double weight,
     double *last_reported,
@@ -509,15 +508,17 @@ static int download_archive_to_file(
     }
 
     uint64_t received = 0;
+    ULONGLONG archive_start_ms = GetTickCount64();
     for (;;) {
         if (InterlockedCompareExchange(&g_cancel, 0, 0) != 0) {
             *err_code_out = "cancel";
             err_msg_out[0] = '\0';
             goto done;
         }
-        if (job->total_timeout_ms > 0 && (GetTickCount64() - job_start_ms) >= (ULONGLONG)job->total_timeout_ms) {
+        if (job->total_timeout_ms > 0 && (GetTickCount64() - archive_start_ms) >= (ULONGLONG)job->total_timeout_ms) {
             *err_code_out = "timeout";
-            snprintf(err_msg_out, err_msg_cap, "Download exceeded total timeout (%lu ms)", (unsigned long)job->total_timeout_ms);
+            snprintf(err_msg_out, err_msg_cap, "Archive %u/%u exceeded total timeout (%lu ms)",
+                     idx + 1, job->count, (unsigned long)job->total_timeout_ms);
             goto done;
         }
 
@@ -751,7 +752,6 @@ static DWORD WINAPI download_worker(LPVOID param) {
     HINTERNET hSession = NULL;
     double last_reported = -1.0;
     ULONGLONG last_tick = 0;
-    ULONGLONG job_start_ms = GetTickCount64();
 
     wchar_t *dir_w = utf8_to_wide(job->download_dir);
     if (!dir_w || !ensure_dir_recursive_w(dir_w)) {
@@ -817,7 +817,7 @@ static DWORD WINAPI download_worker(LPVOID param) {
         }
 
         if (!download_archive_to_file(
-                hSession, job, i, tmp_w, job_start_ms,
+                hSession, job, i, tmp_w,
                 base_progress, weight, &last_reported, &last_tick,
                 last_modified, sizeof(last_modified),
                 &err_code, err_msg, sizeof(err_msg))) {
