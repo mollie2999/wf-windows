@@ -1262,16 +1262,17 @@ def patch_widescreen_abc(raw: bytearray) -> bytes:
     rec["ms"] = max(rec["ms"], 10)
 
     # 25. PauseButtonView (#60892): scale in-game pause button & badge 1.5x anchored to top-left
+    # Note: PauseButtonView has no this.maxRect field; _loc6_ holds param1.globalLogic.getMaxRect().
     PAUSE_SCALE = 1.5
     rec = ctx.body_by_mid[60892]
     assert rec["ec"] == 0
     pat_pb = b"\x5e" + enc_u30(49865) + b"\x62\x07\x68" + enc_u30(49865)
     off = find_pattern(rec["code"], pat_pb, "PauseButtonView buttonAnimation")
     a = Asm(ctx)
-    emit_if_widescreen(a, "pb_skip")
+    a.getlocal(6).getproperty(MN_WIDTH).convert_d().pushdbl_val(1200.0).iflt("pb_skip")
     a.findproperty(MN_LAYER).getproperty(MN_LAYER).pushdbl_val(PAUSE_SCALE).initproperty(MN_SCALE)
     a.findproperty(MN_LAYER).getproperty(MN_LAYER)
-    emit_maxrect_prop(a, MN_X); a.convert_d().pushdbl_val(1.0 - PAUSE_SCALE).multiply().initproperty(MN_X)
+    a.getlocal(6).getproperty(MN_X).convert_d().pushdbl_val(1.0 - PAUSE_SCALE).multiply().initproperty(MN_X)
     a.findproperty(MN_LAYER).getproperty(MN_LAYER)
     a.pushdbl_val(113.0 * (1.0 - PAUSE_SCALE) + 18.0).initproperty(MN_Y)
     a.label("pb_skip")

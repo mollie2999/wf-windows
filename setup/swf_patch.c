@@ -1838,7 +1838,8 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         if (b->ms < 10) b->ms = 10;
     }
 
-    /* 25. PauseButtonView (#60892): scale in-game pause button 1.5x */
+    /* 25. PauseButtonView (#60892): scale in-game pause button 1.5x
+       Note: PauseButtonView has no this.maxRect field; local 6 holds param1.globalLogic.getMaxRect(). */
     b = abc_find_body(&ctx, 60892);
     if (!b || b->ec != 0) { set_err(err, err_cap, "PauseButtonView missing"); goto cleanup; }
     {
@@ -1851,10 +1852,10 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
                                     "PauseButtonView buttonAnimation", err, err_cap);
         size_t plen = pat.len; buf_free(&pat); if (!f) goto cleanup;
         asm_free(&a); asm_init(&a, &ctx);
-        emit_if_widescreen(&a, "pb_skip");
+        a_getlocal(&a, 6); a_getprop(&a, MN_WIDTH); a_convert_d(&a); a_pushdbl(&a, 1200.0); a_br(&a, 0x15, "pb_skip"); /* iflt */
         a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER); a_pushdbl(&a, pause_scale); a_initprop(&a, MN_SCALE);
         a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
-        emit_maxrect_prop(&a, MN_X); a_convert_d(&a); a_pushdbl(&a, 1.0 - pause_scale); a_mul(&a); a_initprop(&a, MN_X);
+        a_getlocal(&a, 6); a_getprop(&a, MN_X); a_convert_d(&a); a_pushdbl(&a, 1.0 - pause_scale); a_mul(&a); a_initprop(&a, MN_X);
         a_findproperty(&a, MN_LAYER); a_getprop(&a, MN_LAYER);
         a_pushdbl(&a, 113.0 * (1.0 - pause_scale) + 18.0); a_initprop(&a, MN_Y);
         a_label(&a, "pb_skip");
