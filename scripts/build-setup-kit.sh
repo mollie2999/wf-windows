@@ -80,6 +80,7 @@ fi
 echo "=== 3/4 Copying descriptor and SWF patcher ==="
 cp "$WF_ROOT/app/application.xml" "$STAGE/kit/application.xml"
 cp "$WF_ROOT/scripts/patch_swf_medium.py" "$STAGE/kit/patch_swf_medium.py"
+cp "$WF_ROOT/launcher/fonts/OFL.txt" "$STAGE/kit/Poppins-OFL.txt"
 
 cat > "$STAGE/README.txt" <<'EOF'
 World Flipper (Windows x64) - Setup Kit (No Game Assets Included)
