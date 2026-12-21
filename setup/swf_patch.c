@@ -1055,6 +1055,12 @@ static int asm_finish(asm_t *a) {
 #define MN_STD              18
 #define MN_STRING           19
 #define MN_STR_CLS          11
+#define MN_OBJECT           29
+#define MN_KAKAO_CLS        2365
+#define MN_KAKAO_INST       2721
+#define MN_KAKAO_CTX        2590
+#define MN_EXT_CTX          2593
+#define MN_EXT_CALL         2591
 #define MN_MANAGER          41699
 #define MN_GET_MAX_RECT     61364
 #define MN_OPEN_QUAD        61394
@@ -1101,12 +1107,29 @@ static void a_pushstr(asm_t *a, const char *s) {
     a_u30(a, idx);
 }
 
-static void emit_rank_text_begin(asm_t *a, int32_t size_px, int32_t color_rgb) {
+/* Push `dark` when Object.__wfDark is set, else `light` (boot_ffc6 multinames only). */
+static void a_pushthemed(asm_t *a, int32_t light, int32_t dark) {
+    a_getlex(a, MN_OBJECT); a_pushstr(a, "__wfDark"); a_getprop(a, MN_IDX);
+    a_u8(a, 0x12); /* iffalse light */
+    size_t f1 = a->code.len;
+    a_u8(a, 0); a_u8(a, 0); a_u8(a, 0);
+    a_pushint(a, dark);
+    a_u8(a, 0x10); /* jump end */
+    size_t f2 = a->code.len;
+    a_u8(a, 0); a_u8(a, 0); a_u8(a, 0);
+    size_t light_pos = a->code.len;
+    a_pushint(a, light);
+    if (!a->ok) return;
+    write_s24_le(a->code.data + f1, (int32_t)(light_pos - (f1 + 3)));
+    write_s24_le(a->code.data + f2, (int32_t)(a->code.len - (f2 + 3)));
+}
+
+static void emit_rank_text_begin(asm_t *a, int32_t size_px, int32_t light_rgb, int32_t dark_rgb) {
     a_findpropstrict(a, MN_TEXT_FORMAT); a_constructprop(a, MN_TEXT_FORMAT, 0);
     a_coerce(a, MN_TEXT_FORMAT); a_setlocal(a, 17);
     a_getlocal(a, 17); a_getlocal(a, 16); a_setprop(a, MN_FONT_PROP);
     a_getlocal(a, 17); a_pushint(a, size_px); a_setprop(a, MN_SIZE);
-    a_getlocal(a, 17); a_pushint(a, color_rgb); a_setprop(a, MN_COLOR);
+    a_getlocal(a, 17); a_pushthemed(a, light_rgb, dark_rgb); a_setprop(a, MN_COLOR);
     a_getlocal(a, 17); a_getlex(a, MN_TF_ALIGN); a_getprop(a, MN_CENTER); a_setprop(a, MN_ALIGN);
     a_findpropstrict(a, MN_TEXT_FIELD); a_constructprop(a, MN_TEXT_FIELD, 0);
     a_coerce(a, MN_TEXT_FIELD); a_setlocal(a, 18);
@@ -1615,14 +1638,14 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         a_findpropstrict(&a, MN_QUAD);
         emit_maxrect_prop(&a, MN_WIDTH); a_convert_d(&a); a_pushdbl(&a, 6.0); a_div(&a);
         emit_maxrect_prop(&a, MN_HEIGHT); a_convert_d(&a); a_pushdbl(&a, 6.0); a_div(&a);
-        a_pushint(&a, 0xE0E2DC);
+        a_pushthemed(&a, 0xE0E2DC, 0x25272B);
         a_constructprop(&a, MN_QUAD, 3); a_coerce(&a, MN_QUAD); a_setlocal(&a, t_q);
         a_getlocal(&a, t_q); emit_maxrect_prop(&a, MN_X); a_convert_d(&a); a_pushdbl(&a, 6.0); a_div(&a); a_initprop(&a, MN_X);
         a_getlocal(&a, t_q); emit_maxrect_prop(&a, MN_Y); a_convert_d(&a); a_pushdbl(&a, 6.0); a_div(&a); a_initprop(&a, MN_Y);
-        a_getlocal(&a, t_q); a_pushbyte(&a, 0); a_pushint(&a, 0xCFD2CE); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
-        a_getlocal(&a, t_q); a_pushbyte(&a, 1); a_pushint(&a, 0xCFD2CE); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
-        a_getlocal(&a, t_q); a_pushbyte(&a, 2); a_pushint(&a, 0xE7E7E1); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
-        a_getlocal(&a, t_q); a_pushbyte(&a, 3); a_pushint(&a, 0xE7E7E1); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 0); a_pushthemed(&a, 0xCFD2CE, 0x16181A); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 1); a_pushthemed(&a, 0xCFD2CE, 0x16181A); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 2); a_pushthemed(&a, 0xE7E7E1, 0x34373D); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
+        a_getlocal(&a, t_q); a_pushbyte(&a, 3); a_pushthemed(&a, 0xE7E7E1, 0x34373D); a_callpropvoid(&a, MN_SET_VERTEX_COLOR, 2);
         a_findproperty(&a, MN_PX_BG_LAYER); a_getprop(&a, MN_PX_BG_LAYER);
         a_getlocal(&a, t_q); a_pushbyte(&a, 0); a_callpropvoid(&a, MN_ADD_CHILD_AT, 2);
         if (!apply_splice(b, off, 0, &a, err, err_cap)) goto cleanup;
@@ -2130,7 +2153,7 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
             a_coerce(&a, MN_SHAPE); a_setlocal(&a, 12);
             a_getlocal(&a, 12); a_getprop(&a, MN_GRAPHICS); a_setlocal(&a, 13);
             for (int k = 0; k < 11; k++) {
-                a_getlocal(&a, 13); a_pushint(&a, sbars[k].col); a_pushdbl(&a, sbars[k].alp); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+                a_getlocal(&a, 13); a_pushthemed(&a, sbars[k].col, sbars[k].col == 0xFFFFFF && sbars[k].h >= 12.0 ? 0x23262D : sbars[k].col); a_pushdbl(&a, sbars[k].alp); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
                 a_getlocal(&a, 13); a_pushdbl(&a, sbars[k].x); a_pushdbl(&a, sbars[k].y); a_pushdbl(&a, sbars[k].w); a_pushdbl(&a, sbars[k].h); a_callpropvoid(&a, MN_DRAW_RECT, 4);
                 a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
             }
@@ -2149,12 +2172,12 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         a_getlocal(&a, 12); a_getprop(&a, MN_GRAPHICS); a_setlocal(&a, 13);
         a_getlocal(&a, 13); a_pushdbl(&a, 5.0); a_pushint(&a, 0x2BC4B6); a_pushdbl(&a, 0.22); a_callpropvoid(&a, MN_LINE_STYLE, 3);
         a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 200.0); a_pushdbl(&a, 191.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
-        a_getlocal(&a, 13); a_pushint(&a, 0xFFFFFF); a_pushdbl(&a, 0.99); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+        a_getlocal(&a, 13); a_pushthemed(&a, 0xFFFFFF, 0x23262D); a_pushdbl(&a, 0.99); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
         a_getlocal(&a, 13); a_pushdbl(&a, 2.0); a_pushint(&a, 0x000000); a_pushdbl(&a, 0.08); a_callpropvoid(&a, MN_LINE_STYLE, 3);
         a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 200.0); a_pushdbl(&a, 184.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
         a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
-        a_getlocal(&a, 13); a_pushint(&a, 0xF3F7FA); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
-        a_getlocal(&a, 13); a_pushdbl(&a, 1.5); a_pushint(&a, 0xDCE4EC); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 13); a_pushthemed(&a, 0xF3F7FA, 0x17191E); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+        a_getlocal(&a, 13); a_pushdbl(&a, 1.5); a_pushthemed(&a, 0xDCE4EC, 0x343942); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
         a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 200.0); a_pushdbl(&a, 136.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
         a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
         {
@@ -2173,7 +2196,7 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
                 { 275.74999999999994, 54.07471946232212, 273.49999999999994, 50.17760514529215, 1.6, 0xC8D3DF, 0.85 },
             };
             for (int k = 0; k < 12; k++) {
-                a_getlocal(&a, 13); a_pushdbl(&a, ticks[k].lw); a_pushint(&a, ticks[k].col); a_pushdbl(&a, ticks[k].alp); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+                a_getlocal(&a, 13); a_pushdbl(&a, ticks[k].lw); a_pushthemed(&a, ticks[k].col, ticks[k].col == 0xC8D3DF ? 0x565D69 : ticks[k].col); a_pushdbl(&a, ticks[k].alp); a_callpropvoid(&a, MN_LINE_STYLE, 3);
                 a_getlocal(&a, 13); a_pushdbl(&a, ticks[k].x0); a_pushdbl(&a, ticks[k].y0); a_callpropvoid(&a, MN_MOVE_TO, 2);
                 a_getlocal(&a, 13); a_pushdbl(&a, ticks[k].x1); a_pushdbl(&a, ticks[k].y1); a_callpropvoid(&a, MN_LINE_TO, 2);
             }
@@ -2186,12 +2209,12 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
                 { 308.0, 236.0, 104.0, 1.5, 0xD5DFE8, 1.0 },
             };
             for (int k = 0; k < 3; k++) {
-                a_getlocal(&a, 13); a_pushint(&a, bars[k].col); a_pushdbl(&a, bars[k].alp); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
+                a_getlocal(&a, 13); a_pushthemed(&a, bars[k].col, bars[k].col == 0xD5DFE8 ? 0x3A404A : bars[k].col); a_pushdbl(&a, bars[k].alp); a_callpropvoid(&a, MN_BEGIN_FILL, 2);
                 a_getlocal(&a, 13); a_pushdbl(&a, bars[k].x); a_pushdbl(&a, bars[k].y); a_pushdbl(&a, bars[k].w); a_pushdbl(&a, bars[k].h); a_callpropvoid(&a, MN_DRAW_RECT, 4);
                 a_getlocal(&a, 13); a_callpropvoid(&a, MN_END_FILL, 0);
             }
         }
-        a_getlocal(&a, 13); a_pushdbl(&a, 18.0); a_pushint(&a, 0x262E38); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
+        a_getlocal(&a, 13); a_pushdbl(&a, 18.0); a_pushthemed(&a, 0x262E38, 0x3A404B); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
         a_getlocal(&a, 13); a_pushdbl(&a, 360.0); a_pushdbl(&a, 200.0); a_pushdbl(&a, 148.0); a_callpropvoid(&a, MN_DRAW_CIRCLE, 3);
         a_getlocal(&a, 9); a_pushdbl(&a, 0.005); a_br(&a, 0x15, "hrpg_arc_done");
         a_getlocal(&a, 13); a_pushdbl(&a, 18.0); a_pushint(&a, 0x24C2B3); a_pushdbl(&a, 1.0); a_callpropvoid(&a, MN_LINE_STYLE, 3);
@@ -2262,19 +2285,19 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         a_getlocal(&a, 14); a_getlocal(&a, 12); a_callpropvoid(&a, MN_DRAW, 1);
         a_getlex(&a, MN_FONT_GETTER_CLS); a_callprop(&a, MN_GET_FONT, 0);
         a_coerce(&a, MN_FONT); a_getprop(&a, MN_FONT_NAME); a_setlocal(&a, 16);
-        emit_rank_text_begin(&a, 21, 0x52606D);
+        emit_rank_text_begin(&a, 21, 0x52606D, 0xB9C1CC);
         a_findproperty(&a, MN_PEEK); a_getprop(&a, MN_PEEK);
         a_callprop(&a, MN_GET_PLAYER_NAME, 0); a_coerce(&a, MN_STR_CLS);
         emit_rank_text_end(&a, 90.0);
-        emit_rank_text_begin(&a, 15, 0x1CAFA1);
+        emit_rank_text_begin(&a, 15, 0x1CAFA1, 0x24C2B3);
         a_pushstr(&a, "RANK");
         emit_rank_text_end(&a, 120.0);
-        emit_rank_text_begin(&a, 92, 0x1B222A);
+        emit_rank_text_begin(&a, 92, 0x1B222A, 0xF4F6F8);
         a_getlex(&a, MN_STD); a_findproperty(&a, MN_PEEK); a_getprop(&a, MN_PEEK);
         a_callprop(&a, MN_GET_RANK, 0); a_u8(&a, 0x73);
         a_callprop(&a, MN_STRING, 1); a_coerce(&a, MN_STR_CLS);
         emit_rank_text_end(&a, 132.0);
-        emit_rank_text_begin(&a, 17, 0x64748B);
+        emit_rank_text_begin(&a, 17, 0x64748B, 0x98A2B0);
         a_pushstr(&a, "NEXT ");
         a_findproperty(&a, MN_PEEK); a_getprop(&a, MN_PEEK);
         a_callprop(&a, MN_TO_NEXT_RANK, 0); a_u8(&a, 0x73); a_add(&a);
@@ -2578,6 +2601,38 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
             goto cleanup;
         }
 
+        /* KakaoGameSdk.getContextInstance (#2340): publish the dark mode flag before the title screen */
+        abc_body_t *b_dm = abc_find_body(&ctx, 2340);
+        if (!b_dm || b_dm->code_len < 56 ||
+            memcmp(b_dm->code + 16, "\x5e\x9e\x14\x60\xd2\x15", 6) != 0 ||
+            memcmp(b_dm->code + 52, "\x4f\xaf\x01\x02", 4) != 0) {
+            set_err(err, err_cap, "KakaoGameSdk.getContextInstance signature mismatch");
+            goto cleanup;
+        }
+        asm_free(&a); asm_init(&a, &ctx);
+        a_getlex(&a, MN_OBJECT); a_pushstr(&a, "__wfDark");
+        a_getlocal(&a, 0); a_getprop(&a, MN_KAKAO_CTX); a_pushstr(&a, "WF_GET_DARK_MODE");
+        a_callprop(&a, MN_EXT_CALL, 1); a_u8(&a, 0x76); /* convert_b */
+        a_setprop(&a, MN_IDX);
+        if (!apply_splice(b_dm, 56, 0, &a, err, err_cap)) goto cleanup;
+        if (b_dm->ms < 5) b_dm->ms = 5;
+
+        /* Party group labels default to tint 0x444444, which is also the ink tint dark mode turns
+         * light, so nudge it (|= 1, invisible) to keep the label dark. */
+        static const uint32_t pg_mids[4] = { 63936, 74727, 75032, 75043 };
+        for (int i = 0; i < 4; i++) {
+            static const uint8_t pat_pg[4] = { 0x73, 0x68, 0x8b, 0x01 }; /* convert_i; initproperty color */
+            abc_body_t *b_pg = abc_find_body(&ctx, pg_mids[i]);
+            size_t off_pg = 0;
+            if (!b_pg) { set_err(err, err_cap, "method %u not found", pg_mids[i]); goto cleanup; }
+            if (!find_unique_pattern(b_pg->code, b_pg->code_len, pat_pg, sizeof(pat_pg), &off_pg,
+                                     "party group label tint", err, err_cap)) goto cleanup;
+            asm_free(&a); asm_init(&a, &ctx);
+            a_pushbyte(&a, 1); a_u8(&a, 0xA9); a_u8(&a, 0x73); /* bitor; convert_i */
+            if (!apply_splice(b_pg, off_pg + 1, 0, &a, err, err_cap)) goto cleanup;
+            b_pg->ms++;
+        }
+
         asm_t a_l14 = {0}, a_pill = {0}, a_w = {0};
         asm_init(&a_l14, &ctx);
         a_getlocal(&a_l14, 14);
@@ -2586,6 +2641,22 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         emit_safe_area_width(&a_pill);
         a_pushdbl(&a_pill, 1200.0); a_br(&a_pill, 0x15, "hdr_pill_skip"); /* iflt */
         a_getlocal(&a_pill, 1); a_pushfalse(&a_pill); a_setprop(&a_pill, MN_VISIBLE);
+        /* Local 19 = dark mode; also refresh the flag on the Object class (never Object.prototype) */
+        a_pushbyte(&a_pill, 0); a_setlocal(&a_pill, 19);
+        a_getlex(&a_pill, MN_KAKAO_CLS); a_getprop(&a_pill, MN_KAKAO_INST);
+        a_coerce(&a_pill, MN_KAKAO_CLS); a_setlocal(&a_pill, 18);
+        a_getlocal(&a_pill, 18); a_u8(&a_pill, 0x20); a_br(&a_pill, 0x13, "hdr_dm_chk_done"); /* pushnull; ifeq */
+        a_getlocal(&a_pill, 18); a_getprop(&a_pill, MN_KAKAO_CTX);
+        a_coerce(&a_pill, MN_EXT_CTX); a_setlocal(&a_pill, 18);
+        a_getlocal(&a_pill, 18); a_u8(&a_pill, 0x20); a_br(&a_pill, 0x13, "hdr_dm_chk_done");
+        a_getlocal(&a_pill, 18); a_pushstr(&a_pill, "WF_GET_DARK_MODE");
+        a_callprop(&a_pill, MN_EXT_CALL, 1); a_u8(&a_pill, 0x76);
+        a_setlocal(&a_pill, 18);
+        a_getlex(&a_pill, MN_OBJECT); a_pushstr(&a_pill, "__wfDark");
+        a_getlocal(&a_pill, 18); a_setprop(&a_pill, MN_IDX);
+        a_getlocal(&a_pill, 18); a_br(&a_pill, 0x12, "hdr_dm_chk_done"); /* iffalse */
+        a_pushbyte(&a_pill, 1); a_setlocal(&a_pill, 19);
+        a_label(&a_pill, "hdr_dm_chk_done");
         a_getlocal(&a_pill, 2); a_convert_d(&a_pill); a_setlocal(&a_pill, 15);
         a_getlocal(&a_pill, 15); a_pushdbl(&a_pill, 96.0); a_br(&a_pill, 0x18, "hdr_pill_hok"); /* ifge */
         a_pushdbl(&a_pill, 96.0); a_setlocal(&a_pill, 15);
@@ -2628,6 +2699,12 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         a_pushdbl(&a_pill, 64.0); a_pushdbl(&a_pill, 74.0);
         a_constructprop(&a_pill, MN_RECTANGLE, 4);
         a_coerce(&a_pill, MN_RECTANGLE); a_setlocal(&a_pill, 17);
+        a_getlocal(&a_pill, 19); a_pushbyte(&a_pill, 0); a_br(&a_pill, 0x13, "hdr_pill_light"); /* ifeq */
+        emit_pill_layer(&a_pill, 16, 17, 18, 0.0, 0.0, 0.0, 1, 0x181A1E, 1, 0.96);
+        emit_pill_layer(&a_pill, 16, 17, 18, -1.5, 3.0, 2.0, 1, 0x32363E, 1, 0.85);
+        emit_pill_layer(&a_pill, 16, 17, 18, -5.0, 10.0, 6.0, 1, 0x000000, 1, 0.38);
+        a_br(&a_pill, 0x10, "hdr_pill_skip");
+        a_label(&a_pill, "hdr_pill_light");
         emit_pill_layer(&a_pill, 16, 17, 18, 0.0, 0.0, 0.0, 0, 0, 0, 0.0);
         emit_pill_layer(&a_pill, 16, 17, 18, -1.5, 3.0, 2.0, 1, 0x000000, 1, 0.08);
         emit_pill_layer(&a_pill, 16, 17, 18, -5.0, 10.0, 6.0, 1, 0x000000, 1, 0.14);
@@ -2652,7 +2729,7 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         asm_free(&a_pill);
         asm_free(&a_w);
         if (!ok) goto cleanup;
-        if (b->lc < 19) b->lc = 19;
+        if (b->lc < 20) b->lc = 20;
         if (b->ms < 12) b->ms = 12;
     }
     /* 33c. HudAttentionNotificationManagerView.run (#80316): align notification popup stack
@@ -3065,6 +3142,252 @@ cleanup:
 }
 
 /* ------------------------------------------------------------------------- */
+/* Dark mode hooks in the small per-class DoABC tags (see the Python twin)    */
+/* ------------------------------------------------------------------------- */
+
+#define DARK_INK      0xECEDF0
+#define DARK_INK_SOFT 0xB9BDC6
+#define DARK_CARD     0x202227
+#define DARK_PAGE     0x121316
+#define DARK_STAGE    0x0B0C0F
+
+/* Append public QNames to an ABC constant pool; mn[i] receives the index of names[i]. */
+static int add_public_multinames(const uint8_t *abc, size_t len, const char *const *names, size_t count,
+                                 uint32_t *mn, buf_t *out, char *err, size_t err_cap) {
+    abc_ctx_t ctx;
+    if (!abc_parse(&ctx, abc, len, err, err_cap)) return 0;
+    size_t ss = ctx.strs_start, se = ctx.strs_end;
+    abc_free(&ctx);
+
+    rdr_t sr = { abc, len, ss, 0 };
+    uint32_t nstr = r_u30(&sr);
+    size_t sbody = sr.p;
+    if (nstr == 0) nstr = 1;
+    rdr_t r = { abc, len, se, 0 };
+    uint32_t nns = r_u30(&r), pub = 0;
+    for (uint32_t i = 1; i < nns && !r.err; i++) {
+        uint8_t kind = r_u8(&r);
+        uint32_t name = r_u30(&r);
+        if (kind != 0x16 || pub) continue;
+        rdr_t q = { abc, len, sbody, 0 };
+        for (uint32_t k = 1; k < name && !q.err; k++) { uint32_t l = r_u30(&q); r_skip(&q, l); }
+        if (name == 0 || (r_u30(&q) == 0 && !q.err)) pub = i;
+    }
+    uint32_t nsets = r_u30(&r);
+    for (uint32_t i = 1; i < nsets && !r.err; i++) {
+        uint32_t c = r_u30(&r);
+        for (uint32_t j = 0; j < c && !r.err; j++) r_u30(&r);
+    }
+    size_t mn_start = r.p;
+    uint32_t nmn = r_u30(&r);
+    size_t mn_body = r.p;
+    for (uint32_t i = 1; i < nmn && !r.err; i++) {
+        uint8_t k = r_u8(&r);
+        if (k == 0x07 || k == 0x0D || k == 0x09 || k == 0x0E) {
+            r_u30(&r); r_u30(&r);
+        } else if (k == 0x0F || k == 0x10 || k == 0x1B || k == 0x1C) {
+            r_u30(&r);
+        } else if (k == 0x1D) {
+            r_u30(&r);
+            uint32_t pc = r_u30(&r);
+            for (uint32_t j = 0; j < pc && !r.err; j++) r_u30(&r);
+        }
+    }
+    if (r.err || !pub) { set_err(err, err_cap, "ABC has no public namespace"); return 0; }
+
+    buf_append(out, abc, ss);
+    buf_append_u30(out, nstr + (uint32_t)count);
+    buf_append(out, abc + sbody, se - sbody);
+    for (size_t i = 0; i < count; i++) {
+        buf_append_u30(out, (uint32_t)strlen(names[i]));
+        buf_append(out, names[i], strlen(names[i]));
+    }
+    buf_append(out, abc + se, mn_start - se);
+    buf_append_u30(out, nmn + (uint32_t)count);
+    buf_append(out, abc + mn_body, r.p - mn_body);
+    for (size_t i = 0; i < count; i++) {
+        buf_push(out, 0x07);
+        buf_append_u30(out, pub);
+        buf_append_u30(out, nstr + (uint32_t)i);
+        mn[i] = nmn + (uint32_t)i;
+    }
+    buf_append(out, abc + r.p, len - r.p);
+    if (out->oom) { set_err(err, err_cap, "out of memory"); return 0; }
+    return 1;
+}
+
+static int hook_begin(abc_ctx_t *ctx, asm_t *a, uint32_t mid, const char *sig, size_t sig_len,
+                      abc_body_t **b, char *err, size_t err_cap) {
+    *b = abc_find_body(ctx, mid);
+    if (!*b || (*b)->code_len < sig_len || memcmp((*b)->code, sig, sig_len) != 0) {
+        set_err(err, err_cap, "dark mode hook #%u signature mismatch", mid);
+        return 0;
+    }
+    asm_init(a, ctx);
+    return 1;
+}
+
+static int hook_end(asm_t *a, abc_body_t *b, char *err, size_t err_cap) {
+    int ok = apply_splice(b, 2, 0, a, err, err_cap);
+    asm_free(a);
+    return ok;
+}
+
+static void a_setcolor(asm_t *a, int32_t rgb, uint32_t reg) {
+    a_pushint(a, rgb); a_u8(a, 0x74); a_setlocal(a, reg); /* convert_u */
+}
+
+/* TextFormat color setters: dark neutral text -> light; the white outline font behind item
+ * counts -> dark. */
+static int hook_text_format(abc_ctx_t *ctx, const uint32_t *mn, char *err, size_t err_cap) {
+    static const struct { uint32_t mid, reg, t1, t2; } m[3] = { { 10, 1, 2, 3 }, { 3, 3, 6, 7 }, { 29, 3, 6, 7 } };
+    for (int i = 0; i < 3; i++) {
+        uint32_t reg = m[i].reg, t1 = m[i].t1, t2 = m[i].t2;
+        abc_body_t *b;
+        asm_t a;
+        if (!hook_begin(ctx, &a, m[i].mid, "\xd0\x30", 2, &b, err, err_cap)) return 0;
+        a_getlex(&a, 21); a_getprop(&a, mn[1]); a_br(&a, 0x12, "skip");
+        if (m[i].mid == 10) {
+            a_getlocal(&a, 1); a_pushint(&a, 0xFAFAFA); a_br(&a, 0x14, "not_outline");
+            a_getlocal(&a, 0); a_getprop(&a, mn[0]);
+            a_pushstr(&a, "scene/general/font/item_thumbnail_font_border"); a_br(&a, 0x14, "not_outline");
+            a_setcolor(&a, DARK_CARD, 1); a_br(&a, 0x10, "skip");
+            a_label(&a, "not_outline");
+        }
+        for (int k = 0; k < 2; k++) {
+            a_getlocal(&a, reg); a_pushbyte(&a, k ? 8 : 16); a_u8(&a, 0xA6); /* rshift */
+            a_pushint(&a, 0xFF); a_u8(&a, 0xA8); a_setlocal(&a, k ? t2 : t1); /* bitand */
+        }
+        /* t1 = red, t2 = green, reg & 0xFF = blue: only dark, neutral colours change */
+        a_getlocal(&a, reg); a_pushint(&a, 0xFF); a_u8(&a, 0xA8); a_pushint(&a, 0x90); a_br(&a, 0x18, "skip");
+        a_getlocal(&a, t1); a_pushint(&a, 0x90); a_br(&a, 0x18, "skip");
+        a_getlocal(&a, t2); a_pushint(&a, 0x90); a_br(&a, 0x18, "skip");
+        for (int k = 0; k < 4; k++) {
+            if (k < 2) { a_getlocal(&a, reg); a_pushint(&a, 0xFF); a_u8(&a, 0xA8); }
+            else a_getlocal(&a, t1);
+            a_getlocal(&a, t2); a_sub(&a);
+            if (k & 1) { a_pushint(&a, -36); a_br(&a, 0x16, "skip"); }
+            else { a_pushbyte(&a, 36); a_br(&a, 0x18, "skip"); }
+        }
+        a_getlocal(&a, t2); a_pushbyte(&a, 0x58); a_br(&a, 0x18, "mid");
+        a_setcolor(&a, DARK_INK, reg); a_br(&a, 0x10, "skip");
+        a_label(&a, "mid");
+        a_setcolor(&a, DARK_INK_SOFT, reg);
+        a_label(&a, "skip");
+        if (!hook_end(&a, b, err, err_cap)) return 0;
+        if (b->lc < t2 + 1) b->lc = t2 + 1;
+        if (b->ms < 8) b->ms = 8;
+    }
+    return 1;
+}
+
+/* MeshStyle.set color: white icons tinted with 0x444444 ink -> light; untextured near-white page
+ * backdrops and edge fades -> dark. */
+static int hook_mesh_style(abc_ctx_t *ctx, const uint32_t *mn, char *err, size_t err_cap) {
+    static const int32_t pages[4] = { 0xFAFAFA, 0xF5F5F5, 0xEAEAEA, 0xE2E2E2 };
+    abc_body_t *b;
+    asm_t a;
+    if (!hook_begin(ctx, &a, 25, "\xd0\x30\x24\x00\xd7\x60\x13\x66\x46", 9, &b, err, err_cap)) return 0;
+    a_getlex(&a, 77); a_getprop(&a, mn[0]); a_br(&a, 0x12, "skip");
+    a_getlocal(&a, 0); a_getprop(&a, 11); a_u8(&a, 0x20); a_br(&a, 0x13, "solid"); /* texture == null */
+    a_getlocal(&a, 1); a_pushint(&a, 0x444444); a_br(&a, 0x14, "skip");
+    a_setcolor(&a, DARK_INK, 1); a_br(&a, 0x10, "skip");
+    a_label(&a, "solid");
+    for (int i = 0; i < 4; i++) { a_getlocal(&a, 1); a_pushint(&a, pages[i]); a_br(&a, 0x13, "page"); }
+    a_br(&a, 0x10, "skip");
+    a_label(&a, "page");
+    a_setcolor(&a, DARK_PAGE, 1);
+    a_label(&a, "skip");
+    return hook_end(&a, b, err, err_cap);
+}
+
+/* The stage clears to white; it shows through dialog fades and blurred page edges. */
+static int hook_stage(abc_ctx_t *ctx, const uint32_t *mn, char *err, size_t err_cap) {
+    abc_body_t *b;
+    asm_t a;
+    if (!hook_begin(ctx, &a, 18, "\xd0\x30\x60\x09\x48", 5, &b, err, err_cap)) return 0;
+    a_getlex(&a, 77); a_getprop(&a, mn[0]); a_br(&a, 0x12, "skip");
+    a_pushint(&a, DARK_STAGE); a_u8(&a, 0x74); a_retv(&a);
+    a_label(&a, "skip");
+    return hook_end(&a, b, err, err_cap);
+}
+
+static int patch_dark_mode_hooks(uint8_t **raw_io, size_t *len_io, char *err, size_t err_cap) {
+    static const struct {
+        const char *cls;
+        const char *names[2];
+        size_t n;
+        int (*fn)(abc_ctx_t *, const uint32_t *, char *, size_t);
+    } hooks[3] = {
+        { "starling/display/Stage", { "__wfDark", NULL }, 1, hook_stage },
+        { "starling/text/TextFormat", { "font", "__wfDark" }, 2, hook_text_format },
+        { "starling/styles/MeshStyle", { "__wfDark", NULL }, 1, hook_mesh_style },
+    };
+    const uint8_t *raw = *raw_io;
+    size_t len = *len_io;
+    size_t pos = 8 + (5U + (raw[8] >> 3) * 4U + 7U) / 8U + 4U;
+    unsigned done = 0;
+    buf_t out = {0};
+    if (!buf_reserve(&out, len + 65536)) { set_err(err, err_cap, "out of memory"); return 0; }
+    buf_append(&out, raw, pos);
+
+    while (pos < len) {
+        size_t start = pos;
+        if (len - pos < 2) goto bad_tag;
+        uint16_t hdr = read_u16_le(raw + pos); pos += 2;
+        uint32_t tlen = hdr & 0x3FU;
+        if (tlen == 0x3FU) {
+            if (len - pos < 4) goto bad_tag;
+            tlen = read_u32_le(raw + pos); pos += 4;
+        }
+        if (tlen > len - pos) goto bad_tag;
+        const uint8_t *body = raw + pos;
+        const uint8_t *nul = ((hdr >> 6) == 82 && tlen > 5) ? memchr(body + 4, 0, tlen - 4) : NULL;
+        int h = -1;
+        for (int i = 0; nul && i < 3; i++) {
+            if (strcmp((const char *)body + 4, hooks[i].cls) == 0) h = i;
+        }
+        pos += tlen;
+        if (h < 0) { buf_append(&out, raw + start, pos - start); continue; }
+
+        size_t pre = (size_t)(nul - body) + 1;
+        uint32_t mn[2] = {0};
+        buf_t abc = {0}, nb = {0};
+        abc_ctx_t ctx = {0};
+        int good = add_public_multinames(body + pre, tlen - pre, hooks[h].names, hooks[h].n, mn, &abc, err, err_cap)
+                && abc_parse(&ctx, abc.data, abc.len, err, err_cap)
+                && hooks[h].fn(&ctx, mn, err, err_cap);
+        if (good && !abc_rebuild(&ctx, &nb)) { set_err(err, err_cap, "out of memory"); good = 0; }
+        abc_free(&ctx);
+        if (good) {
+            uint8_t th[6];
+            write_u16_le(th, (uint16_t)((82U << 6) | 0x3FU));
+            write_u32_le(th + 2, (uint32_t)(pre + nb.len));
+            buf_append(&out, th, 6);
+            buf_append(&out, body, pre);
+            buf_append(&out, nb.data, nb.len);
+            done |= 1U << h;
+        }
+        buf_free(&abc);
+        buf_free(&nb);
+        if (!good) goto fail;
+    }
+    if (done != 7U) { set_err(err, err_cap, "dark mode hook classes not found (mask 0x%x)", done); goto fail; }
+    if (out.oom) { set_err(err, err_cap, "out of memory"); goto fail; }
+    write_u32_le(out.data + 4, (uint32_t)out.len);
+    free(*raw_io);
+    *raw_io = out.data;
+    *len_io = out.len;
+    return 1;
+
+bad_tag:
+    set_err(err, err_cap, "truncated SWF tag");
+fail:
+    buf_free(&out);
+    return 0;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Public entry points                                                       */
 /* ------------------------------------------------------------------------- */
 
@@ -3160,6 +3483,11 @@ int wf_patch_swf_raw(const uint8_t *src_raw, size_t src_len,
 
     int ok = patch_widescreen_abc(raw, src_len, any_beads, out_raw, out_len, err_buf, err_cap);
     free(raw);
+    if (ok && !patch_dark_mode_hooks(out_raw, out_len, err_buf, err_cap)) {
+        free(*out_raw);
+        *out_raw = NULL;
+        ok = 0;
+    }
     return ok;
 }
 

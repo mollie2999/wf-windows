@@ -110,6 +110,7 @@ portable_cdn=0
   - `1` / `2` / `3`: Unit skills 1 / 2 / 3 (click + swipe up)
   - Normalized hit positions can be tuned under `[controls]` in `starpoint.ini`.
 - **Mods:** Click `Mods...` in the launcher to add/enable/reorder Starpoint-format mod `.zip` files (`production/<bucket>/<2hex>/<hash>`). Mods are stored under `mods\` next to `WorldFlipper.exe` and applied client-side with automatic vanilla backups in `mods\.backup\`.
+- **Dark mode:** Start the game once and let its download finish, then click `Dark mode` in the launcher. It builds `mods\DarkModeUI.zip` from your own game files (a few seconds) and rebuilds it after game data updates. The data is looked up in `%APPDATA%\com.kakaogames.wdfp\Local Store\asset_download` and next to `WorldFlipper.exe`.
 - **Account ID & logs:** Stored in `%APPDATA%\com.kakaogames.wdfp\starpoint_device.txt`; runtime log is written to `wf_windows.log` beside `WorldFlipper.exe`.
 
 ## Server Compatibility
