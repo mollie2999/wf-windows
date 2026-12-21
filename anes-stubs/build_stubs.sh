@@ -58,12 +58,12 @@ ANES=(
     "com.distriqt.Core|wfstubcore.dll|WfStubCoreInitializer|WfStubCoreFinalizer|WF_PROFILE_NOOP"
     "com.distriqt.Battery|wfstubbattery.dll|WfStubBatteryInitializer|WfStubBatteryFinalizer|WF_PROFILE_NOOP"
     "com.distriqt.Application|wfstubapplication.dll|WfStubApplicationInitializer|WfStubApplicationFinalizer|WF_PROFILE_NOOP"
-    "com.digitalstrawberry.ane.share|wfstubshare.dll|WfStubShareInitializer|WfStubShareFinalizer|WF_PROFILE_NOOP"
+    "com.digitalstrawberry.ane.share|wfstubshare.dll|WfStubShareInitializer|WfStubShareFinalizer|WF_PROFILE_SHARE"
 )
 
 for entry in "${ANES[@]}"; do
     IFS='|' read -r ANE_ID DLL_NAME INIT_SYM FINAL_SYM PROFILE <<< "$entry"
-    if [[ "$ANE_ID" == "com.distriqt.InAppBilling" ]]; then
+    if [[ "$ANE_ID" == "com.distriqt.InAppBilling" || "$ANE_ID" == "com.digitalstrawberry.ane.share" ]]; then
         ORIG_SWF="${ORIG_EXT_DIR}/${ANE_ID}/META-INF/ANE/Android-ARM64/library.swf"
     else
         ORIG_SWF="${ORIG_EXT_DIR}/${ANE_ID}/META-INF/ANE/default/library.swf"
@@ -78,8 +78,29 @@ for entry in "${ANES[@]}"; do
 
     printf 'application/vnd.adobe.air-extension-package+zip' > "${PKG_DIR}/mimetype"
     cp "$ORIG_SWF" "${PKG_DIR}/library.swf"
-    cp "$ORIG_SWF" "${PKG_DIR}/META-INF/ANE/default/library.swf"
-    cp "$ORIG_SWF" "${PKG_DIR}/META-INF/ANE/Windows-x86-64/library.swf"
+    if [[ "$ANE_ID" == "com.digitalstrawberry.ane.share" ]]; then
+        python3 - "${PKG_DIR}/library.swf" <<'PY'
+import struct, sys, zlib
+path = sys.argv[1]
+data = open(path, "rb").read()
+if data[:3] != b"CWS":
+    sys.exit("Expected CWS library.swf for share ANE")
+raw = bytearray(data[:8] + zlib.decompress(data[8:]))
+# In Share.cinit, force ANDROID = true instead of Capabilities.manufacturer.indexOf("Android") > -1
+needle = bytes.fromhex("6035f03066362c6646370124ffaf")
+repl   = bytes.fromhex("26" + "02" * (len(needle) - 1))
+idx = raw.find(needle)
+if idx == -1:
+    sys.exit("Could not find ANDROID manufacturer check in share library.swf")
+raw[idx:idx+len(needle)] = repl
+struct.pack_into("<I", raw, 4, len(raw))
+out = bytes(raw[:8]) + zlib.compress(bytes(raw[8:]), 9)
+open(path, "wb").write(out)
+print(f"  patched share library.swf ANDROID=true at offset {idx}")
+PY
+    fi
+    cp "${PKG_DIR}/library.swf" "${PKG_DIR}/META-INF/ANE/default/library.swf"
+    cp "${PKG_DIR}/library.swf" "${PKG_DIR}/META-INF/ANE/Windows-x86-64/library.swf"
     cat > "${PKG_DIR}/catalog.xml" <<'CAT'
 <?xml version="1.0" encoding="utf-8"?>
 <swc xmlns="http://www.adobe.com/flash/swccatalog/9">

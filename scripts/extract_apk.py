@@ -43,7 +43,7 @@ REQUIRED_ANEs = [
     ("com.distriqt.Core", "default"),
     ("com.distriqt.Battery", "default"),
     ("com.distriqt.Application", "default"),
-    ("com.digitalstrawberry.ane.share", "default"),
+    ("com.digitalstrawberry.ane.share", "Android-ARM64"),
 ]
 
 

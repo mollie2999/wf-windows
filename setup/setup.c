@@ -115,7 +115,7 @@ static const ane_spec_t g_anes[] = {
     { "com.distriqt.Core",              "default",       "wfstubcore.dll",          "WfStubCoreInitializer",         "WfStubCoreFinalizer" },
     { "com.distriqt.Battery",           "default",       "wfstubbattery.dll",       "WfStubBatteryInitializer",      "WfStubBatteryFinalizer" },
     { "com.distriqt.Application",       "default",       "wfstubapplication.dll",   "WfStubApplicationInitializer",  "WfStubApplicationFinalizer" },
-    { "com.digitalstrawberry.ane.share","default",       "wfstubshare.dll",         "WfStubShareInitializer",        "WfStubShareFinalizer" },
+    { "com.digitalstrawberry.ane.share","Android-ARM64", "wfstubshare.dll",         "WfStubShareInitializer",        "WfStubShareFinalizer" },
 };
 #define NUM_ANES ((int)(sizeof(g_anes) / sizeof(g_anes[0])))
 
@@ -641,6 +641,70 @@ static int apply_ico_to_exe(const wchar_t *exe_path, const wchar_t *ico_path) {
     return ok && end_ok;
 }
 
+/* The share ANE's Android library.swf only reports isSupported on iOS/Android
+ * (Capabilities.manufacturer). Force ANDROID = true so the Windows stub can save
+ * the profile card PNG next to WorldFlipper.exe instead of the game skipping Share. */
+static void patch_share_ane_swf(const wchar_t *path, HWND hwnd) {
+    static const uint8_t needle[14] = {
+        0x60, 0x35, 0xf0, 0x30, 0x66, 0x36, 0x2c, 0x66, 0x46, 0x37, 0x01, 0x24, 0xff, 0xaf
+    };
+    DWORD sz = 0;
+    BYTE *src = read_entire_file_w(path, &sz);
+    if (!src || sz < 16 || memcmp(src, "CWS", 3) != 0) {
+        free(src);
+        post_log(hwnd, L"[ane] WARNING: share library.swf is not CWS; PNG share disabled.");
+        return;
+    }
+    uint32_t total = (uint32_t)src[4] | ((uint32_t)src[5] << 8) | ((uint32_t)src[6] << 16) | ((uint32_t)src[7] << 24);
+    if (total < 16 || total > 16u * 1024u * 1024u) {
+        free(src);
+        post_log(hwnd, L"[ane] WARNING: share library.swf has a bad header; PNG share disabled.");
+        return;
+    }
+    uint8_t *raw = (uint8_t *)malloc(total);
+    if (!raw) { free(src); return; }
+    memcpy(raw, src, 8);
+    mz_ulong raw_body = (mz_ulong)(total - 8);
+    int zrc = mz_uncompress(raw + 8, &raw_body, src + 8, (mz_ulong)(sz - 8));
+    free(src);
+    if (zrc != MZ_OK || raw_body != (mz_ulong)(total - 8)) {
+        free(raw);
+        post_log(hwnd, L"[ane] WARNING: could not inflate share library.swf; PNG share disabled.");
+        return;
+    }
+    size_t at = (size_t)-1;
+    for (size_t i = 8; i + sizeof(needle) <= total; i++) {
+        if (memcmp(raw + i, needle, sizeof(needle)) == 0) { at = i; break; }
+    }
+    if (at == (size_t)-1) {
+        free(raw);
+        post_log(hwnd, L"[ane] WARNING: share ANDROID check not found; PNG share disabled.");
+        return;
+    }
+    raw[at] = 0x26; /* pushtrue */
+    memset(raw + at + 1, 0x02, sizeof(needle) - 1); /* nop */
+
+    mz_ulong cap = mz_compressBound(raw_body);
+    uint8_t *out = (uint8_t *)malloc(8 + (size_t)cap);
+    if (!out) { free(raw); return; }
+    memcpy(out, raw, 8);
+    mz_ulong comp_len = cap;
+    zrc = mz_compress2(out + 8, &comp_len, raw + 8, raw_body, 9);
+    free(raw);
+    int wok = 0;
+    if (zrc == MZ_OK) {
+        HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD wr = 0, n = (DWORD)(8 + comp_len);
+            wok = WriteFile(h, out, n, &wr, NULL) && wr == n;
+            CloseHandle(h);
+        }
+    }
+    free(out);
+    post_log(hwnd, wok ? L"[ane] Patched share ANE for Windows PNG saving."
+                       : L"[ane] WARNING: failed to write patched share library.swf.");
+}
+
 static int patch_swf_builtin_c(const wchar_t *src_swf, const wchar_t *dst_swf, int any_beads, HWND hwnd) {
     DWORD src_sz = 0;
     BYTE *src = read_entire_file_w(src_swf, &src_sz);
@@ -943,6 +1007,7 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
         swprintf(p_def, sizeof(p_def) / sizeof(wchar_t), L"%ls\\META-INF\\ANE\\default\\library.swf", ext_root);
         swprintf(p_win, sizeof(p_win) / sizeof(wchar_t), L"%ls\\META-INF\\ANE\\Windows-x86-64\\library.swf", ext_root);
         zip_extract_entry_to_file(&zip, apk_entry, p_root);
+        if (strcmp(g_anes[i].ane_id, "com.digitalstrawberry.ane.share") == 0) patch_share_ane_swf(p_root, hwnd);
         ensure_parent_w(p_def); CopyFileW(p_root, p_def, FALSE);
         ensure_parent_w(p_win); CopyFileW(p_root, p_win, FALSE);
 

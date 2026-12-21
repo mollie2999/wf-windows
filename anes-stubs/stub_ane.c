@@ -26,6 +26,271 @@
 #define WF_PROFILE_GAMESERVICES 8
 #define WF_PROFILE_INAPPBILLING 9
 #define WF_PROFILE_NOOP         10
+#define WF_PROFILE_SHARE        11
+
+#if WF_STUB_PROFILE == WF_PROFILE_SHARE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+
+static uint32_t share_crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint32_t)data[i];
+        for (int b = 0; b < 8; b++) {
+            if (crc & 1u) crc = (crc >> 1) ^ 0xEDB88320u;
+            else crc >>= 1;
+        }
+    }
+    return crc;
+}
+
+static void share_put_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 24) & 0xff);
+    p[1] = (uint8_t)((v >> 16) & 0xff);
+    p[2] = (uint8_t)((v >> 8) & 0xff);
+    p[3] = (uint8_t)(v & 0xff);
+}
+
+static int share_write_chunk(FILE *f, const char type[4], const uint8_t *data, uint32_t len) {
+    uint8_t hdr[8];
+    share_put_be32(hdr, len);
+    memcpy(hdr + 4, type, 4);
+    if (fwrite(hdr, 1, 8, f) != 8) return 0;
+    if (len > 0 && fwrite(data, 1, len, f) != len) return 0;
+    uint32_t crc = 0xFFFFFFFFu;
+    crc = share_crc32_update(crc, (const uint8_t *)type, 4);
+    if (len > 0) crc = share_crc32_update(crc, data, len);
+    crc ^= 0xFFFFFFFFu;
+    uint8_t crc_buf[4];
+    share_put_be32(crc_buf, crc);
+    return fwrite(crc_buf, 1, 4, f) == 4;
+}
+
+static int share_write_png_from_bitmap(const char *path, const FREBitmapData2 *bm) {
+    if (!path || !bm || !bm->bits32 || bm->width == 0 || bm->height == 0) return 0;
+    uint32_t w = bm->width;
+    uint32_t h = bm->height;
+    uint32_t stride = bm->lineStride32 ? bm->lineStride32 : w;
+    size_t row_bytes = 1u + (size_t)w * 4u;
+    if (row_bytes > (size_t)0x7FFFFFFFu / h) return 0;
+    size_t raw_size = row_bytes * (size_t)h;
+
+    uint8_t *raw = (uint8_t *)malloc(raw_size);
+    if (!raw) return 0;
+
+    for (uint32_t y = 0; y < h; y++) {
+        uint32_t sy = bm->isInvertedY ? (h - 1u - y) : y;
+        const uint32_t *src = bm->bits32 + (size_t)sy * (size_t)stride;
+        uint8_t *dst = raw + (size_t)y * row_bytes;
+        *dst++ = 0; /* filter type 0 (None) */
+        for (uint32_t x = 0; x < w; x++) {
+            uint32_t px = src[x];
+            uint32_t a = bm->hasAlpha ? ((px >> 24) & 0xffu) : 255u;
+            uint32_t r = (px >> 16) & 0xffu;
+            uint32_t g = (px >> 8) & 0xffu;
+            uint32_t b = px & 0xffu;
+            if (bm->hasAlpha && bm->isPremultiplied && a > 0 && a < 255) {
+                r = (r * 255u + a / 2u) / a; if (r > 255u) r = 255u;
+                g = (g * 255u + a / 2u) / a; if (g > 255u) g = 255u;
+                b = (b * 255u + a / 2u) / a; if (b > 255u) b = 255u;
+            }
+            dst[0] = (uint8_t)r;
+            dst[1] = (uint8_t)g;
+            dst[2] = (uint8_t)b;
+            dst[3] = (uint8_t)a;
+            dst += 4;
+        }
+    }
+
+    /* Wrap raw scanlines in a valid zlib stream using uncompressed DEFLATE stored blocks. */
+    const size_t max_blk = 65535u;
+    size_t n_blocks = (raw_size + max_blk - 1u) / max_blk;
+    size_t zsize = 2u + n_blocks * 5u + raw_size + 4u;
+    uint8_t *zbuf = (uint8_t *)malloc(zsize);
+    if (!zbuf) {
+        free(raw);
+        return 0;
+    }
+
+    size_t zp = 0;
+    zbuf[zp++] = 0x78; /* CMF: deflate, 32K window */
+    zbuf[zp++] = 0x01; /* FLG: no dict, fastest, FCHECK ok */
+
+    uint32_t s1 = 1u, s2 = 0u;
+    size_t rem = raw_size;
+    size_t off = 0u;
+    while (rem > 0u) {
+        size_t chunk = rem > max_blk ? max_blk : rem;
+        uint8_t bfinal = (chunk == rem) ? 1u : 0u;
+        uint16_t len16 = (uint16_t)chunk;
+        uint16_t nlen16 = (uint16_t)(~len16);
+        zbuf[zp++] = bfinal;
+        zbuf[zp++] = (uint8_t)(len16 & 0xffu);
+        zbuf[zp++] = (uint8_t)((len16 >> 8) & 0xffu);
+        zbuf[zp++] = (uint8_t)(nlen16 & 0xffu);
+        zbuf[zp++] = (uint8_t)((nlen16 >> 8) & 0xffu);
+        memcpy(zbuf + zp, raw + off, chunk);
+        zp += chunk;
+        for (size_t i = 0; i < chunk; i++) {
+            s1 += raw[off + i];
+            if (s1 >= 65521u) s1 -= 65521u;
+            s2 += s1;
+            if (s2 >= 65521u) s2 -= 65521u;
+        }
+        off += chunk;
+        rem -= chunk;
+    }
+    share_put_be32(zbuf + zp, (s2 << 16) | s1);
+    zp += 4u;
+    free(raw);
+
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        free(zbuf);
+        return 0;
+    }
+
+    static const uint8_t png_sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+    uint8_t ihdr[13];
+    share_put_be32(ihdr + 0, w);
+    share_put_be32(ihdr + 4, h);
+    ihdr[8] = 8;  /* bit depth */
+    ihdr[9] = 6;  /* color type: RGBA */
+    ihdr[10] = 0; /* compression */
+    ihdr[11] = 0; /* filter */
+    ihdr[12] = 0; /* interlace */
+
+    int ok = (fwrite(png_sig, 1, 8, f) == 8) &&
+             share_write_chunk(f, "IHDR", ihdr, 13) &&
+             share_write_chunk(f, "IDAT", zbuf, (uint32_t)zp) &&
+             share_write_chunk(f, "IEND", NULL, 0);
+    fclose(f);
+    free(zbuf);
+    return ok;
+}
+
+static void share_make_out_path(char *out, size_t cap, int index) {
+    char dir[MAX_PATH];
+    wf_get_exe_dir(dir, sizeof(dir));
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    for (int attempt = 0; attempt < 100; attempt++) {
+        if (index == 0 && attempt == 0) {
+            snprintf(out, cap, "%s\\profile_card_%04u%02u%02u_%02u%02u%02u.png",
+                     dir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        } else {
+            snprintf(out, cap, "%s\\profile_card_%04u%02u%02u_%02u%02u%02u_%d.png",
+                     dir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+                     index + attempt);
+        }
+        if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES) {
+            return;
+        }
+    }
+}
+
+static FREObject fn_share_is_supported(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
+    (void)ctx;
+    (void)functionData;
+    (void)argv;
+    wf_log(WF_ANE_ID, "call isSupported(argc=%u) -> true", argc);
+    return fre_bool(1);
+}
+
+static FREObject fn_share_set_title(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
+    (void)ctx;
+    (void)functionData;
+    char *title = (argc >= 1) ? fre_get_utf8_dup(argv[0]) : NULL;
+    wf_log(WF_ANE_ID, "call setTitle(argc=%u, title=\"%s\")", argc, title ? title : "");
+    free(title);
+    return NULL;
+}
+
+static FREObject fn_share_save(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
+    (void)functionData;
+    wf_log(WF_ANE_ID, "call share(argc=%u)", argc);
+    if (argc < 1 || !argv[0]) {
+        FREDispatchStatusEventAsync(ctx, (const uint8_t *)"ShareEvent::error", (const uint8_t *)"No data");
+        return NULL;
+    }
+
+    uint32_t len = 0;
+    if (FREGetArrayLength(argv[0], &len) != FRE_OK || len == 0) {
+        wf_log(WF_ANE_ID, "  share: invalid or empty data vector");
+        FREDispatchStatusEventAsync(ctx, (const uint8_t *)"ShareEvent::error", (const uint8_t *)"Empty data");
+        return NULL;
+    }
+
+    int saved = 0;
+    char last_path[MAX_PATH + 64] = "";
+
+    for (uint32_t i = 0; i < len; i++) {
+        FREObject item = NULL;
+        if (FREGetArrayElementAt(argv[0], i, &item) != FRE_OK || !item) continue;
+
+        FREObject data_obj = NULL;
+        if (FREGetObjectProperty(item, (const uint8_t *)"data", &data_obj, NULL) != FRE_OK || !data_obj) {
+            wf_log(WF_ANE_ID, "  share[%u]: missing data property", i);
+            continue;
+        }
+
+        FREBitmapData2 bm;
+        memset(&bm, 0, sizeof(bm));
+        if (FREAcquireBitmapData2(data_obj, &bm) == FRE_OK) {
+            wf_log(WF_ANE_ID, "  share[%u]: bitmap %ux%u stride=%u alpha=%u premul=%u invY=%u",
+                   i, bm.width, bm.height, bm.lineStride32, bm.hasAlpha, bm.isPremultiplied, bm.isInvertedY);
+            if (bm.width == 0 || bm.height == 0 || bm.width > 8192 || bm.height > 8192) {
+                FREReleaseBitmapData(data_obj);
+                wf_log(WF_ANE_ID, "  share[%u]: rejected invalid bitmap dimensions", i);
+                continue;
+            }
+            char out_path[MAX_PATH + 64];
+            share_make_out_path(out_path, sizeof(out_path), saved);
+            int ok = share_write_png_from_bitmap(out_path, &bm);
+            FREReleaseBitmapData(data_obj);
+            if (ok) {
+                wf_log(WF_ANE_ID, "  share[%u]: saved %ux%u PNG -> %s", i, bm.width, bm.height, out_path);
+                snprintf(last_path, sizeof(last_path), "%s", out_path);
+                saved++;
+            } else {
+                wf_log(WF_ANE_ID, "  share[%u]: FAILED saving %ux%u PNG -> %s", i, bm.width, bm.height, out_path);
+            }
+            continue;
+        }
+
+        char *str = fre_get_utf8_dup(data_obj);
+        if (str) {
+            uint32_t is_local = 0;
+            FREObject local_obj = NULL;
+            if (FREGetObjectProperty(item, (const uint8_t *)"isLocalFileUrl", &local_obj, NULL) == FRE_OK && local_obj) {
+                FREGetObjectAsBool(local_obj, &is_local);
+            }
+            wf_log(WF_ANE_ID, "  share[%u]: string (isLocalFileUrl=%u) \"%s\"", i, is_local, str);
+            if (is_local) {
+                const char *src = str;
+                if (_strnicmp(src, "file:///", 8) == 0) src += 8;
+                else if (_strnicmp(src, "file://", 7) == 0) src += 7;
+                char out_path[MAX_PATH + 64];
+                share_make_out_path(out_path, sizeof(out_path), saved);
+                if (CopyFileA(src, out_path, FALSE)) {
+                    wf_log(WF_ANE_ID, "  share[%u]: copied local file -> %s", i, out_path);
+                    snprintf(last_path, sizeof(last_path), "%s", out_path);
+                    saved++;
+                }
+            }
+            free(str);
+        }
+    }
+
+    if (saved > 0) {
+        FREDispatchStatusEventAsync(ctx, (const uint8_t *)"ShareEvent::complete", (const uint8_t *)last_path);
+    } else {
+        FREDispatchStatusEventAsync(ctx, (const uint8_t *)"ShareEvent::error", (const uint8_t *)"Save failed");
+    }
+    return NULL;
+}
+#endif
 
 #if WF_STUB_PROFILE == WF_PROFILE_GXSHIELD || \
     WF_STUB_PROFILE == WF_PROFILE_VIBRATION || \
@@ -1025,6 +1290,12 @@ static const FRENamedFunction g_functions[] = {
     { (const uint8_t *)"dismissProductOverlay",    "dismissProductOverlay",    fn_iab_null },
     { (const uint8_t *)"getUserData",              "getUserData",              fn_iab_null },
     { (const uint8_t *)"cleanup",                  "cleanup",                  fn_iab_null },
+};
+#elif WF_STUB_PROFILE == WF_PROFILE_SHARE
+static const FRENamedFunction g_functions[] = {
+    { (const uint8_t *)"isSupported", "isSupported", fn_share_is_supported },
+    { (const uint8_t *)"share",       "share",       fn_share_save },
+    { (const uint8_t *)"setTitle",    "setTitle",    fn_share_set_title },
 };
 #elif WF_STUB_PROFILE == WF_PROFILE_NOOP
 /* No exported AS functions. */

@@ -85,6 +85,20 @@ FREResult FRESetArrayLength(FREObject arrayOrVector, uint32_t length);
 FREResult FREGetArrayElementAt(FREObject arrayOrVector, uint32_t index, FREObject *value);
 FREResult FRESetArrayElementAt(FREObject arrayOrVector, uint32_t index, FREObject value);
 
+/* BitmapData access (used by the share ANE stub to save the profile card as PNG). */
+typedef struct {
+    uint32_t  width;
+    uint32_t  height;
+    uint32_t  hasAlpha;        /* non-zero: ARGB32, otherwise _RGB32 */
+    uint32_t  isPremultiplied; /* non-zero: color values premultiplied by alpha */
+    uint32_t  lineStride32;    /* line stride in 32-bit values */
+    uint32_t  isInvertedY;     /* non-zero: last row of pixels starts at bits32 */
+    uint32_t *bits32;
+} FREBitmapData2;
+
+FREResult FREAcquireBitmapData2(FREObject object, FREBitmapData2 *descriptorToSet);
+FREResult FREReleaseBitmapData(FREObject object);
+
 FREResult FREDispatchStatusEventAsync(
     FREContext ctx,
     const uint8_t *code,
