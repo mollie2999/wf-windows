@@ -40,6 +40,7 @@ static char g_app_id[128] = "561430";
 static char g_country_lower[64] = "us";
 static char g_country_upper[64] = "US";
 static char g_lang[64] = "en";
+static int g_dark_mode_enabled = 0;
 static char g_device_id[128] = "";
 static char g_white_key[128] = "";
 
@@ -533,11 +534,20 @@ static void load_config_locked(void) {
     if (g_config_loaded) return;
 
     char country_raw[64];
+    char dark_mode_raw[16];
     wf_read_ini("server_url", "http://127.0.0.1:8000", g_server_url, sizeof(g_server_url));
     wf_read_ini("cdn_url", "http://127.0.0.1:8000/patch/Live/2.0.0", g_cdn_url, sizeof(g_cdn_url));
     wf_read_ini("app_id", "561430", g_app_id, sizeof(g_app_id));
     wf_read_ini("country", "us", country_raw, sizeof(country_raw));
     wf_read_ini("lang", "en", g_lang, sizeof(g_lang));
+    wf_read_ini("dark_mode", "0", dark_mode_raw, sizeof(dark_mode_raw));
+    trim_trailing(dark_mode_raw, 0);
+    g_dark_mode_enabled = (strcmp(dark_mode_raw, "1") == 0);
+    {
+        char env_buf[16] = {0};
+        DWORD el = GetEnvironmentVariableA("WF_DARK_MODE", env_buf, sizeof(env_buf));
+        if (el > 0) g_dark_mode_enabled = (strcmp(env_buf, "1") == 0);
+    }
 
     trim_trailing(g_server_url, 1);
     trim_trailing(g_cdn_url, 1);
@@ -1186,7 +1196,20 @@ static FREObject fn_const_str(FREContext ctx, void *data, uint32_t argc, FREObje
 #define FN_ASYNC_OK(name) { (const uint8_t *)(name), (void *)(name), fn_async_ok }
 #define FN_NOOP(name)     { (const uint8_t *)(name), (void *)(name), fn_noop_null }
 
+static FREObject fn_get_dark_mode(FREContext ctx, void *data, uint32_t argc, FREObject argv[]) {
+    (void)ctx; (void)data; (void)argc; (void)argv;
+    EnterCriticalSection(&g_cs);
+    load_config_locked();
+    int dm = g_dark_mode_enabled;
+    LeaveCriticalSection(&g_cs);
+    wf_log("DARK", "WF_GET_DARK_MODE -> %d", dm);
+    FREObject out = NULL;
+    FRENewObjectFromBool(dm ? 1 : 0, &out);
+    return out;
+}
+
 static const FRENamedFunction g_functions[] = {
+    { (const uint8_t *)"WF_GET_DARK_MODE", NULL, fn_get_dark_mode },
     { (const uint8_t *)"GETLASTRESULT", NULL, fn_get_last_result },
 
     FN_NOOP("KGSESSION_INITIALIZESDK"),

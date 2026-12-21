@@ -37,6 +37,7 @@
 #define ID_PLAY_GO_SERVER  122
 #define ID_KB_CONTROLS     123
 #define ID_DXVK_HUD        124
+#define ID_DARK_MODE       125
 
 /* Display page */
 #define ID_MODE_WINDOWED   130
@@ -126,6 +127,7 @@ static HWND g_hQuit = NULL;
 /* Controls across pages */
 static HWND g_hKb = NULL;
 static HWND g_hHud = NULL;
+static HWND g_hDarkMode = NULL;
 static HWND g_hModeWin = NULL;
 static HWND g_hModeBdr = NULL;
 static HWND g_hModeFs = NULL;
@@ -140,6 +142,7 @@ static HWND g_hPortableCdn = NULL;
 static int g_cur_w = 540;
 static int g_cur_h = 960;
 static int g_cur_mode = 0; /* 0 = Windowed, 1 = Borderless, 2 = Fullscreen */
+static int g_cur_dark_mode = 0;
 static int g_mod_enabled_count = 0;
 
 static int gcd_int(int a, int b) {
@@ -332,7 +335,15 @@ static int setup_portable_cdn(void) {
     return 1;
 }
 
-static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hud, int kb_controls, int portable_cdn, const char *server_url, const char *cdn_url) {
+static void update_dark_mode_button(void) {
+    if (g_hDarkMode) {
+        SetWindowTextW(g_hDarkMode, g_cur_dark_mode ? L"Dark mode: On" : L"Dark mode: Off");
+        SetPropW(g_hDarkMode, L"wf_bst", (HANDLE)(INT_PTR)(g_cur_dark_mode ? WF_BTN_SOFT_ACCENT : WF_BTN_SECONDARY));
+        InvalidateRect(g_hDarkMode, NULL, TRUE);
+    }
+}
+
+static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hud, int kb_controls, int portable_cdn, int dark_mode, const char *server_url, const char *cdn_url) {
     char buf[32];
     if (fullscreen) borderless = 1;
     snprintf(buf, sizeof(buf), "%d", w); ini_set("starpoint", "width", buf);
@@ -342,6 +353,8 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hu
     ini_set("starpoint", "dxvk_hud", dxvk_hud ? "1" : "0");
     ini_set("starpoint", "kb_controls", kb_controls ? "1" : "0");
     ini_set("starpoint", "portable_cdn", portable_cdn ? "1" : "0");
+    ini_set("starpoint", "dark_mode", dark_mode ? "1" : "0");
+    mods_set_enabled_by_name(L"DarkModeUI.zip", dark_mode ? 1 : 0);
     if (server_url && server_url[0]) ini_set("starpoint", "server_url", server_url);
     if (cdn_url && cdn_url[0]) ini_set("starpoint", "cdn_url", cdn_url);
     ensure_default_controls_section();
@@ -365,6 +378,7 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hu
     } else {
         SetEnvironmentVariableW(L"DXVK_HUD", NULL);
     }
+    SetEnvironmentVariableW(L"WF_DARK_MODE", dark_mode ? L"1" : L"0");
 
     wchar_t game_exe[MAX_PATH + 32];
     swprintf(game_exe, sizeof(game_exe) / sizeof(wchar_t), L"%ls\\WorldFlipper.exe", g_exe_dir_w);
@@ -526,7 +540,7 @@ static void do_launch(HWND hwnd) {
     char srv[512], cdn[512];
     get_edit_utf8(g_hServer, srv, sizeof(srv));
     get_edit_utf8(g_hCdn, cdn, sizeof(cdn));
-    if (launch_game(w, h, borderless, fullscreen, hud, kb, portable_cdn, srv, cdn)) {
+    if (launch_game(w, h, borderless, fullscreen, hud, kb, portable_cdn, g_cur_dark_mode, srv, cdn)) {
         PostQuitMessage(0);
     }
 }
@@ -1092,6 +1106,12 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     InvalidateRect(g_hPages[TAB_SERVER], NULL, TRUE);
                 }
                 sync_summaries();
+            } else if (id == ID_DARK_MODE) {
+                g_cur_dark_mode = !g_cur_dark_mode;
+                ini_set("starpoint", "dark_mode", g_cur_dark_mode ? "1" : "0");
+                mods_set_enabled_by_name(L"DarkModeUI.zip", g_cur_dark_mode ? 1 : 0);
+                update_dark_mode_button();
+                sync_summaries();
             } else if (id == ID_LAUNCH) {
                 do_launch(hwnd);
             } else if (id == ID_QUIT) {
@@ -1121,7 +1141,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     (void)hPrev;
     init_paths();
 
-    char wbuf[32], hbuf[32], bbuf[16], fsbuf[16], hudbuf[16], kbbuf[16], pcdnbuf[16], srv[512], cdn[512];
+    char wbuf[32], hbuf[32], bbuf[16], fsbuf[16], hudbuf[16], kbbuf[16], pcdnbuf[16], dmbuf[16], srv[512], cdn[512];
     ini_get("starpoint", "width", "540", wbuf, sizeof(wbuf));
     ini_get("starpoint", "height", "960", hbuf, sizeof(hbuf));
     ini_get("starpoint", "borderless", "0", bbuf, sizeof(bbuf));
@@ -1129,6 +1149,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     ini_get("starpoint", "dxvk_hud", "0", hudbuf, sizeof(hudbuf));
     ini_get("starpoint", "kb_controls", "1", kbbuf, sizeof(kbbuf));
     ini_get("starpoint", "portable_cdn", "0", pcdnbuf, sizeof(pcdnbuf));
+    ini_get("starpoint", "dark_mode", "0", dmbuf, sizeof(dmbuf));
     ini_get("starpoint", "server_url", DEF_SERVER_URL, srv, sizeof(srv));
     ini_get("starpoint", "cdn_url", DEF_CDN_URL, cdn, sizeof(cdn));
 
@@ -1139,11 +1160,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     int cur_hud = (strcmp(hudbuf, "1") == 0);
     int cur_kb = (strcmp(kbbuf, "0") != 0);
     int cur_portable_cdn = (strcmp(pcdnbuf, "1") == 0);
+    g_cur_dark_mode = (strcmp(dmbuf, "1") == 0);
     g_cur_mode = cur_fullscreen ? 2 : (cur_borderless ? 1 : 0);
 
     if (lpCmdLine && wcsstr(lpCmdLine, L"--direct")) {
         return launch_game(g_cur_w, g_cur_h, cur_borderless, cur_fullscreen,
-                           cur_hud, cur_kb, cur_portable_cdn, srv, cdn) ? 0 : 1;
+                           cur_hud, cur_kb, cur_portable_cdn, g_cur_dark_mode, srv, cdn) ? 0 : 1;
     }
 
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES };
@@ -1262,6 +1284,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
                       lx, wf_sc(253, g_dpi), wf_sc(166, g_dpi), wf_sc(22, g_dpi), ID_DXVK_HUD);
     add_ctrl(g_hPages[TAB_PLAY], g_font_small, L"STATIC", L"Vulkan / DXVK performance HUD",
              SS_CENTERIMAGE, 0, lx + wf_sc(176, g_dpi), wf_sc(253, g_dpi), wf_sc(220, g_dpi), wf_sc(22, g_dpi), 0);
+
+    g_hDarkMode = add_ctrl(g_hPages[TAB_PLAY], g_font_small_bold, L"BUTTON", g_cur_dark_mode ? L"Dark mode: On" : L"Dark mode: Off",
+                           BS_OWNERDRAW | WS_TABSTOP, 0,
+                           pad + cw - wf_sc(114, g_dpi), wf_sc(204, g_dpi), wf_sc(102, g_dpi), wf_sc(24, g_dpi), ID_DARK_MODE);
+    wf_attach_hover(g_hDarkMode, g_cur_dark_mode ? WF_BTN_SOFT_ACCENT : WF_BTN_SECONDARY);
 
     /* ---------- Page 1: Display ---------- */
     g_hPages[TAB_DISPLAY] = create_page(hInst, TAB_DISPLAY, px, 0, pw, ph);

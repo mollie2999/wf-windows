@@ -211,6 +211,12 @@ class Asm:
     def pushfalse(self): return self.emit(b"\x27")
     def pushbyte(self, v: int): return self.emit(bytes((0x24, v & 0xFF)))
     def pushint_val(self, v: int): return self.emit(b"\x2D" + enc_u30(self.ctx.int_idx(v)))
+    def pushthemed(self, light: int, dark: int):
+        """Push `dark` when Object.__wfDark is set, else `light` (boot_ffc6 multinames only)."""
+        n = len(self.ops)
+        self.getlex(29).pushstr("__wfDark").getproperty(14).branch(0x12, f"th{n}_light")
+        self.pushint_val(dark).jump(f"th{n}_end")
+        return self.label(f"th{n}_light").pushint_val(light).label(f"th{n}_end")
     def pushdbl_val(self, v: float): return self.emit(b"\x2F" + enc_u30(self.ctx.dbl_idx(v)))
     def pushstr(self, s: str): return self.emit(b"\x2C" + enc_u30(self.ctx.str_idx(s)))
     def convert_d(self): return self.emit(b"\x75")
@@ -907,14 +913,14 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     a.findpropstrict(MN_QUAD)
     emit_maxrect_prop(a, MN_WIDTH); a.convert_d().pushdbl_val(6.0).divide()
     emit_maxrect_prop(a, MN_HEIGHT); a.convert_d().pushdbl_val(6.0).divide()
-    a.pushint_val(0xE0E2DC)
+    a.pushthemed(0xE0E2DC, 0x25272B)
     a.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(t_q)
     a.getlocal(t_q); emit_maxrect_prop(a, MN_X); a.convert_d().pushdbl_val(6.0).divide(); a.initproperty(MN_X)
     a.getlocal(t_q); emit_maxrect_prop(a, MN_Y); a.convert_d().pushdbl_val(6.0).divide(); a.initproperty(MN_Y)
-    a.getlocal(t_q).pushbyte(0).pushint_val(0xCFD2CE).callpropvoid(MN_SET_VERTEX_COLOR, 2)
-    a.getlocal(t_q).pushbyte(1).pushint_val(0xCFD2CE).callpropvoid(MN_SET_VERTEX_COLOR, 2)
-    a.getlocal(t_q).pushbyte(2).pushint_val(0xE7E7E1).callpropvoid(MN_SET_VERTEX_COLOR, 2)
-    a.getlocal(t_q).pushbyte(3).pushint_val(0xE7E7E1).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(0).pushthemed(0xCFD2CE, 0x16181A).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(1).pushthemed(0xCFD2CE, 0x16181A).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(2).pushthemed(0xE7E7E1, 0x34373D).callpropvoid(MN_SET_VERTEX_COLOR, 2)
+    a.getlocal(t_q).pushbyte(3).pushthemed(0xE7E7E1, 0x34373D).callpropvoid(MN_SET_VERTEX_COLOR, 2)
     a.findproperty(MN_PX_BG_LAYER).getproperty(MN_PX_BG_LAYER).getlocal(t_q).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
     rec["code"] = splice_and_relocate(rec["code"], off, 0, a.build())
     rec["ms"] = max(rec["ms"], 11)
@@ -1311,12 +1317,12 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     MN_STRING = 19
     MN_STR_CLS = 11
 
-    def emit_rank_text(asm: Asm, emit_text, size_px: int, color_rgb: int, y_pos: float) -> None:
+    def emit_rank_text(asm: Asm, emit_text, size_px: int, color_rgb: tuple, y_pos: float) -> None:
         # Locals: 14=bmd, 16=fontName, 17=fmt, 18=tf, 13=mtx
         asm.findpropstrict(MN_TEXT_FORMAT).constructprop(MN_TEXT_FORMAT, 0).coerce(MN_TEXT_FORMAT).setlocal(17)
         asm.getlocal(17).getlocal(16).setproperty(MN_FONT_PROP)
         asm.getlocal(17).pushint_val(size_px).setproperty(MN_SIZE)
-        asm.getlocal(17).pushint_val(color_rgb).setproperty(MN_COLOR)
+        asm.getlocal(17).pushthemed(*color_rgb).setproperty(MN_COLOR)
         asm.getlocal(17).getlex(MN_TF_ALIGN).getproperty(MN_CENTER).setproperty(MN_ALIGN)
         asm.findpropstrict(MN_TEXT_FIELD).constructprop(MN_TEXT_FIELD, 0).coerce(MN_TEXT_FIELD).setlocal(18)
         asm.getlocal(18).pushtrue().setproperty(MN_EMBED_FONTS)
@@ -1420,7 +1426,7 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     a.findpropstrict(MN_SHAPE).constructprop(MN_SHAPE, 0).coerce(MN_SHAPE).setlocal(12)
     a.getlocal(12).getproperty(MN_GRAPHICS).setlocal(13)
     for _bx, _by, _bw, _bh, _bc, _ba in _BARS:
-        a.getlocal(13).pushint_val(_bc).pushdbl_val(_ba).callpropvoid(MN_BEGIN_FILL, 2)
+        a.getlocal(13).pushthemed(_bc, 0x23262D if _bc == 0xFFFFFF and _bh >= 12.0 else _bc).pushdbl_val(_ba).callpropvoid(MN_BEGIN_FILL, 2)
         a.getlocal(13).pushdbl_val(_bx).pushdbl_val(_by).pushdbl_val(_bw).pushdbl_val(_bh).callpropvoid(MN_DRAW_RECT, 4)
         a.getlocal(13).callpropvoid(MN_END_FILL, 0)
     a.findpropstrict(MN_MATRIX).pushdbl_val(_ROT_COS).pushdbl_val(_ROT_SIN).pushdbl_val(-_ROT_SIN).pushdbl_val(_ROT_COS).pushdbl_val(_ROT_TX).pushdbl_val(_ROT_TY).constructprop(MN_MATRIX, 6).coerce(MN_MATRIX).setlocal(13)
@@ -1433,13 +1439,13 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     a.getlocal(13).pushdbl_val(5.0).pushint_val(0x2BC4B6).pushdbl_val(0.22).callpropvoid(MN_LINE_STYLE, 3)
     a.getlocal(13).pushdbl_val(_CX).pushdbl_val(200.0).pushdbl_val(191.0).callpropvoid(MN_DRAW_CIRCLE, 3)
     # Thick pure-white porcelain outer bezel (r=184, hairline border 2px @ 0.08)
-    a.getlocal(13).pushint_val(0xFFFFFF).pushdbl_val(0.99).callpropvoid(MN_BEGIN_FILL, 2)
+    a.getlocal(13).pushthemed(0xFFFFFF, 0x23262D).pushdbl_val(0.99).callpropvoid(MN_BEGIN_FILL, 2)
     a.getlocal(13).pushdbl_val(2.0).pushint_val(0x000000).pushdbl_val(0.08).callpropvoid(MN_LINE_STYLE, 3)
     a.getlocal(13).pushdbl_val(_CX).pushdbl_val(200.0).pushdbl_val(184.0).callpropvoid(MN_DRAW_CIRCLE, 3)
     a.getlocal(13).callpropvoid(MN_END_FILL, 0)
     # Subtle recessed inner dial face (r=136, cool tint 0xF3F7FA + crisp 1.5px hairline 0xDCE4EC)
-    a.getlocal(13).pushint_val(0xF3F7FA).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
-    a.getlocal(13).pushdbl_val(1.5).pushint_val(0xDCE4EC).pushdbl_val(1.0).callpropvoid(MN_LINE_STYLE, 3)
+    a.getlocal(13).pushthemed(0xF3F7FA, 0x17191E).pushdbl_val(1.0).callpropvoid(MN_BEGIN_FILL, 2)
+    a.getlocal(13).pushdbl_val(1.5).pushthemed(0xDCE4EC, 0x343942).pushdbl_val(1.0).callpropvoid(MN_LINE_STYLE, 3)
     a.getlocal(13).pushdbl_val(_CX).pushdbl_val(200.0).pushdbl_val(136.0).callpropvoid(MN_DRAW_CIRCLE, 3)
     a.getlocal(13).callpropvoid(MN_END_FILL, 0)
     # 12 delicate radial watchmaker tick marks on the white bezel (r=166..174)
@@ -1451,7 +1457,7 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
         _col = 0x24C2B3 if _is_card else 0xC8D3DF
         _alp = 0.72 if _is_card else 0.85
         _lw = 2.6 if _is_card else 1.6
-        a.getlocal(13).pushdbl_val(_lw).pushint_val(_col).pushdbl_val(_alp).callpropvoid(MN_LINE_STYLE, 3)
+        a.getlocal(13).pushdbl_val(_lw).pushthemed(_col, _col if _is_card else 0x565D69).pushdbl_val(_alp).callpropvoid(MN_LINE_STYLE, 3)
         a.getlocal(13).pushdbl_val(_CX + _r0 * _math.cos(_ang)).pushdbl_val(200.0 + _r0 * _math.sin(_ang)).callpropvoid(MN_MOVE_TO, 2)
         a.getlocal(13).pushdbl_val(_CX + _r1 * _math.cos(_ang)).pushdbl_val(200.0 + _r1 * _math.sin(_ang)).callpropvoid(MN_LINE_TO, 2)
     # Flanking teal accent dashes beside RANK label + thin hairline divider above NEXT RP
@@ -1461,11 +1467,11 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
         (_CX + 32.0, 130.0, 18.0, 2.5, 0x24C2B3, 0.65),
         (_CX - 52.0, 236.0, 104.0, 1.5, 0xD5DFE8, 1.0),
     ):
-        a.getlocal(13).pushint_val(_rc).pushdbl_val(_ra).callpropvoid(MN_BEGIN_FILL, 2)
+        a.getlocal(13).pushthemed(_rc, 0x3A404A if _rc == 0xD5DFE8 else _rc).pushdbl_val(_ra).callpropvoid(MN_BEGIN_FILL, 2)
         a.getlocal(13).pushdbl_val(_rx).pushdbl_val(_ry).pushdbl_val(_rw).pushdbl_val(_rh).callpropvoid(MN_DRAW_RECT, 4)
         a.getlocal(13).callpropvoid(MN_END_FILL, 0)
     # Deep slate progress track ring (r=148, stroke=18 -> white bezel=27px)
-    a.getlocal(13).pushdbl_val(18.0).pushint_val(0x262E38).pushdbl_val(1.0).callpropvoid(MN_LINE_STYLE, 3)
+    a.getlocal(13).pushdbl_val(18.0).pushthemed(0x262E38, 0x3A404B).pushdbl_val(1.0).callpropvoid(MN_LINE_STYLE, 3)
     a.getlocal(13).pushdbl_val(_CX).pushdbl_val(200.0).pushdbl_val(148.0).callpropvoid(MN_DRAW_CIRCLE, 3)
     # Dual-tone glossy teal progress arc clockwise from 12 o'clock (-PI/2)
     a.getlocal(9).pushdbl_val(0.005).iflt("hrpg_arc_done")
@@ -1525,13 +1531,13 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     # Get World Flipper's embedded font name
     a.getlex(MN_FONT_GETTER_CLS).callproperty(MN_GET_FONT, 0).coerce(MN_FONT).getproperty(MN_FONT_NAME).setlocal(16)
     # 1. Player name
-    emit_rank_text(a, lambda asm: asm.findproperty(MN_PEEK).getproperty(MN_PEEK).callproperty(MN_GET_PLAYER_NAME, 0).coerce(MN_STR_CLS), 21, 0x52606D, 90.0)
+    emit_rank_text(a, lambda asm: asm.findproperty(MN_PEEK).getproperty(MN_PEEK).callproperty(MN_GET_PLAYER_NAME, 0).coerce(MN_STR_CLS), 21, (0x52606D, 0xB9C1CC), 90.0)
     # 2. RANK label
-    emit_rank_text(a, lambda asm: asm.pushstr("RANK"), 15, 0x1CAFA1, 120.0)
+    emit_rank_text(a, lambda asm: asm.pushstr("RANK"), 15, (0x1CAFA1, 0x24C2B3), 120.0)
     # 3. Rank number
-    emit_rank_text(a, lambda asm: asm.getlex(MN_STD).findproperty(MN_PEEK).getproperty(MN_PEEK).callproperty(MN_GET_RANK, 0).emit(b"\x73").callproperty(MN_STRING, 1).coerce(MN_STR_CLS), 92, 0x1B222A, 132.0)
+    emit_rank_text(a, lambda asm: asm.getlex(MN_STD).findproperty(MN_PEEK).getproperty(MN_PEEK).callproperty(MN_GET_RANK, 0).emit(b"\x73").callproperty(MN_STRING, 1).coerce(MN_STR_CLS), 92, (0x1B222A, 0xF4F6F8), 132.0)
     # 4. NEXT <n> RP
-    emit_rank_text(a, lambda asm: asm.pushstr("NEXT ").findproperty(MN_PEEK).getproperty(MN_PEEK).callproperty(MN_TO_NEXT_RANK, 0).emit(b"\x73").add().pushstr(" RP").add().coerce(MN_STR_CLS), 17, 0x64748B, 247.0)
+    emit_rank_text(a, lambda asm: asm.pushstr("NEXT ").findproperty(MN_PEEK).getproperty(MN_PEEK).callproperty(MN_TO_NEXT_RANK, 0).emit(b"\x73").add().pushstr(" RP").add().coerce(MN_STR_CLS), 17, (0x64748B, 0x98A2B0), 247.0)
     # Upload texture & place blended speed-bar rank widget flush at left screen edge
     a.getlex(MN_TEXTURE_CLS).getlocal(14).callproperty(MN_FROM_BITMAP_DATA, 1).coerce(MN_TEXTURE_CLS).setlocal(19)
     a.findpropstrict(MN_IMAGE).getlocal(19).constructprop(MN_IMAGE, 1).coerce(MN_IMAGE).setlocal(19)
@@ -1763,11 +1769,52 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
         asm.getlocal(tmp_reg).pushfalse().setproperty(MN_TOUCHABLE)
         asm.findproperty(MN_HEADER_MENU).getproperty(MN_HEADER_MENU).getlocal(tmp_reg).pushbyte(0).callpropvoid(MN_ADD_CHILD_AT, 2)
 
+    MN_OBJECT = 29
+    MN_PROTOTYPE = 187
+    MN_MNL = 14
+    MN_KAKAO_CLS = 2365
+    MN_KAKAO_INST = 2721
+    MN_KAKAO_CTX = 2590
+    MN_EXT_CTX = 2593
+    MN_EXT_CALL = 2591
+
+    # KakaoGameSdk.getContextInstance (#2340): publish the dark mode flag before the title screen
+    rec_dm = ctx.body_by_mid[2340]
+    assert rec_dm["code"][16:22] == bytes.fromhex("5e9e1460d215") and rec_dm["code"][52:56] == bytes.fromhex("4faf0102"), (
+        "KakaoGameSdk.getContextInstance signature mismatch")
+    a_dm = Asm(ctx)
+    a_dm.getlex(MN_OBJECT).pushstr("__wfDark")
+    a_dm.getlocal(0).getproperty(MN_KAKAO_CTX).pushstr("WF_GET_DARK_MODE").callproperty(MN_EXT_CALL, 1).emit(b"\x76")
+    a_dm.setproperty(MN_MNL)
+    rec_dm["code"] = splice_and_relocate(rec_dm["code"], 56, 0, a_dm.build())
+    rec_dm["ms"] = max(rec_dm["ms"], 5)
+
+    # Party group labels are white shapes tinted with the group colour, 0x444444 by default. That is
+    # also the ink tint dark mode turns light, so nudge it (|= 1, invisible) to keep the label dark.
+    for mid in (63936, 74727, 75032, 75043):
+        rec_pg = ctx.body_by_mid[mid]
+        pat_pg = b"\x73\x68\x8b\x01"  # convert_i; initproperty color
+        assert rec_pg["code"].count(pat_pg) == 1, f"party group label tint not found in #{mid}"
+        rec_pg["code"] = splice_and_relocate(rec_pg["code"], rec_pg["code"].index(pat_pg) + 1, 0, b"\x24\x01\xa9\x73")
+        rec_pg["ms"] += 1
+
     a_pill = Asm(ctx)
     emit_safe_area_width(a_pill)
     a_pill.pushdbl_val(1200.0).iflt("hdr_pill_skip")
     # Hide original full-width flat background image (local 1)
     a_pill.getlocal(1).pushfalse().setproperty(MN_VISIBLE)
+    # Query dark mode flag (local 19 = isDark int 0/1) and store on Object class object (NOT Object.prototype!)
+    a_pill.pushbyte(0).setlocal(19)
+    a_pill.getlex(MN_KAKAO_CLS).getproperty(MN_KAKAO_INST).coerce(MN_KAKAO_CLS).setlocal(18)
+    a_pill.getlocal(18).pushnull().ifeq("hdr_dm_chk_done")
+    a_pill.getlocal(18).getproperty(MN_KAKAO_CTX).coerce(MN_EXT_CTX).setlocal(18)
+    a_pill.getlocal(18).pushnull().ifeq("hdr_dm_chk_done")
+    a_pill.getlocal(18).pushstr("WF_GET_DARK_MODE").callproperty(MN_EXT_CALL, 1).emit(b"\x76")  # convert_b
+    a_pill.setlocal(18)
+    a_pill.getlex(MN_OBJECT).pushstr("__wfDark").getlocal(18).setproperty(MN_MNL)
+    a_pill.getlocal(18).branch(0x12, "hdr_dm_chk_done")  # iffalse
+    a_pill.pushbyte(1).setlocal(19)
+    a_pill.label("hdr_dm_chk_done")
     # pillH = max(96.0, local 2) where local 2 = bg.height - 12 (~119)
     a_pill.getlocal(2).convert_d().setlocal(15)
     a_pill.getlocal(15).pushdbl_val(96.0).ifge("hdr_pill_hok")
@@ -1792,6 +1839,12 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     a_pill.findpropstrict(MN_RECTANGLE).pushdbl_val(32.0).pushdbl_val(16.0).pushdbl_val(64.0).pushdbl_val(74.0).constructprop(MN_RECTANGLE, 4).coerce(MN_RECTANGLE).setlocal(17)
     # Layer order (each addChildAt(..., 0) pushes earlier layers forward):
     #   pill (frontmost), subtle border (middle), soft shadow (backmost)
+    a_pill.getlocal(19).pushbyte(0).ifeq("hdr_pill_light")
+    emit_pill_layer(a_pill, 16, 17, 18, 0.0, 0.0, 0.0, tint_rgb=0x181A1E, alpha_val=0.96)
+    emit_pill_layer(a_pill, 16, 17, 18, -1.5, 3.0, 2.0, tint_rgb=0x32363E, alpha_val=0.85)
+    emit_pill_layer(a_pill, 16, 17, 18, -5.0, 10.0, 6.0, tint_rgb=0x000000, alpha_val=0.38)
+    a_pill.jump("hdr_pill_skip")
+    a_pill.label("hdr_pill_light")
     emit_pill_layer(a_pill, 16, 17, 18, 0.0, 0.0, 0.0)
     emit_pill_layer(a_pill, 16, 17, 18, -1.5, 3.0, 2.0, tint_rgb=0x000000, alpha_val=0.08)
     emit_pill_layer(a_pill, 16, 17, 18, -5.0, 10.0, 6.0, tint_rgb=0x000000, alpha_val=0.14)
@@ -1817,7 +1870,7 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     code365 = splice_and_relocate(code365, 273, 0, a_w.build())
     rec["code"] = code365
     parse_instructions(rec["code"])
-    rec["lc"] = max(rec["lc"], 19)
+    rec["lc"] = max(rec["lc"], 20)
     rec["ms"] = max(rec["ms"], 12)
 
     # 33c. HudAttentionNotificationManagerView.run (#80316): align notification popup stack
@@ -2065,61 +2118,14 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     rec["lc"] = max(rec["lc"], 14)
     rec["ms"] = max(rec["ms"], 12)
 
-    # ── Local-only debug flag hooks (backed by ane-kakao/debug_ui.c) ────────
-    # Disabled/transparent unless starpoint.ini has debug_ui=1 (or WF_DEBUG_UI=1),
-    # in which case the floating Win32 Debug Tools panel (F9) drives both live.
-    MN_KAKAO_EXT = 2770          # com.sesisoft.kakaoGameSdk.KakaoGameSdkExtension
-    MN_EXT_CTX = 2593            # flash.external.ExtensionContext
-    MN_GET_INSTANCE = 2595       # getInstance
-    MN_EXT_CALL = 2591           # call
-    MN_GAME_SPEED_RATE = 25474   # gameSpeedRate
-    MN_DEBUG_SPEED_RATE = 37674  # debugSpeedRate
-    MN_SHOW_DEBUG_FRAME = 62994  # showDebugFrame
-
-    # 1) UpdateTransmission speed getter (#44499):
-    #    return gameSpeedRate * debugSpeedRate * clamp(WF_DEBUG_GET_SPEED(), 0.05, 10.0)
-    rec_spd = ctx.body_by_mid[44499]
-    orig_spd = bytes.fromhex("d0 30 5e 82 c7 01 66 82 c7 01 5e aa a6 02 66 aa a6 02 a2 48")
-    assert rec_spd["code"] == orig_spd, f"Unexpected #44499 bytecode: {rec_spd['code'].hex()}"
-    a_spd = Asm(ctx)
-    a_spd.getlocal(0).emit(b"\x30")  # pushscope
-    a_spd.findproperty(MN_GAME_SPEED_RATE).getproperty(MN_GAME_SPEED_RATE)
-    a_spd.findproperty(MN_DEBUG_SPEED_RATE).getproperty(MN_DEBUG_SPEED_RATE)
-    a_spd.multiply().convert_d().setlocal(1)
-    a_spd.getlex(MN_KAKAO_EXT).callproperty(MN_GET_INSTANCE, 0).coerce(MN_EXT_CTX).setlocal(2)
-    a_spd.getlocal(2).pushnull().ifeq("dbg_spd_ret")
-    a_spd.getlocal(2).pushstr("WF_DEBUG_GET_SPEED").callproperty(MN_EXT_CALL, 1).convert_d().setlocal(3)
-    a_spd.getlocal(3).pushdbl_val(0.05).branch(0x0F, "dbg_spd_ret")  # ifnge -> skip NaN / < 0.05
-    a_spd.getlocal(3).pushdbl_val(10.0).branch(0x0D, "dbg_spd_ret")  # ifnle -> skip NaN / > 10.0
-    a_spd.getlocal(1).getlocal(3).multiply().convert_d().setlocal(1)
-    a_spd.label("dbg_spd_ret")
-    a_spd.getlocal(1).returnvalue()
-    rec_spd["code"] = a_spd.build()
-    parse_instructions(rec_spd["code"])
-    rec_spd["lc"] = max(rec_spd["lc"], 4)
-    rec_spd["ms"] = max(rec_spd["ms"], 4)
-
-    # 2) RichText layout useDebug check (#86840):
-    #    if (layoutManager.useDebug == true || Boolean(WF_DEBUG_GET_WIREFRAME()) == true) showDebugFrame();
-    rec_rt = ctx.body_by_mid[86840]
-    pat_rt = bytes.fromhex("26 14 09 00 00 5e 92 ec 03 4f 92 ec 03 00")
-    pos_rt = find_pattern(rec_rt["code"], pat_rt, "#86840 useDebug showDebugFrame")
-    a_rt = Asm(ctx)
-    a_rt.pushtrue().ifeq("rt_dbg_show")
-    a_rt.getlex(MN_KAKAO_EXT).callproperty(MN_GET_INSTANCE, 0).coerce(MN_EXT_CTX)
-    a_rt.dup().pushnull().ifeq("rt_dbg_skip_pop")
-    a_rt.pushstr("WF_DEBUG_GET_WIREFRAME").callproperty(MN_EXT_CALL, 1).emit(b"\x76")  # convert_b
-    a_rt.pushtrue().ifeq("rt_dbg_show")
-    a_rt.jump("rt_dbg_after")
-    a_rt.label("rt_dbg_skip_pop")
-    a_rt.pop()
-    a_rt.jump("rt_dbg_after")
-    a_rt.label("rt_dbg_show")
-    a_rt.findproperty(MN_SHOW_DEBUG_FRAME).callpropvoid(MN_SHOW_DEBUG_FRAME, 0)
-    a_rt.label("rt_dbg_after")
-    rec_rt["code"] = splice_and_relocate(rec_rt["code"], pos_rt, len(pat_rt), a_rt.build())
-    parse_instructions(rec_rt["code"])
-    rec_rt["ms"] = max(rec_rt["ms"], 10)
+    # Flipperpedia "Notes" card (#65881): a white sprite created in code, so tint it when dark.
+    rec_nt = ctx.body_by_mid[65881]
+    pat_nt = bytes.fromhex("80 e3 27 80 e3 27 d5")  # card = Image(getImage(".../colorffffff_round32"))
+    pos_nt = find_pattern(rec_nt["code"], pat_nt, "#65881 notes card") + len(pat_nt)
+    a_nt = Asm(ctx)
+    a_nt.getlocal(1).pushthemed(0xFFFFFF, DARK_CARD).setproperty(139)  # color
+    rec_nt["code"] = splice_and_relocate(rec_nt["code"], pos_nt, 0, a_nt.build())
+    parse_instructions(rec_nt["code"])
 
     if any_beads:
         # Reflipped any-beads-* patches for Megaflipped: spend free beads (free first)
@@ -2267,6 +2273,155 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     return bytes(new_raw)
 
 
+def add_public_multinames(abc: bytes, names) -> tuple:
+    """Append public QNames to an ABC constant pool; returns (new_abc, {name: multiname index})."""
+    ctx = AbcContext(abc)
+    r = Rdr(abc, ctx.strs_end)
+    ns_count = r.u30()
+    pub_ns = None
+    for ni in range(1, ns_count):
+        kind, nname = r.u8(), r.u30()
+        if kind == 0x16 and ctx.strs[nname] == "" and pub_ns is None:
+            pub_ns = ni
+    for _ in range(max(0, r.u30() - 1)):
+        for __ in range(r.u30()): r.u30()
+    mns_start = r.p
+    mn_count = r.u30()
+    mns_body = r.p
+    for _ in range(max(0, mn_count - 1)):
+        k = r.u8()
+        if k in (0x07, 0x0D, 0x09, 0x0E): r.u30(); r.u30()
+        elif k in (0x0F, 0x10, 0x1B, 0x1C): r.u30()
+        elif k == 0x1D:
+            r.u30()
+            for __ in range(r.u30()): r.u30()
+    mns_end = r.p
+    assert pub_ns is not None, "ABC has no public namespace"
+    strs = ctx.strs[1:] + list(names)
+    base_str = len(ctx.strs)
+    strs_blob = enc_u30(len(strs) + 1) + b"".join(enc_u30(len(x.encode("utf-8"))) + x.encode("utf-8") for x in strs)
+    tail = b"".join(b"\x07" + enc_u30(pub_ns) + enc_u30(base_str + i) for i in range(len(names)))
+    out = (abc[:ctx.strs_start] + strs_blob + abc[ctx.strs_end:mns_start] +
+           enc_u30(mn_count + len(names)) + abc[mns_body:mns_end] + tail + abc[mns_end:])
+    return out, {n: mn_count + i for i, n in enumerate(names)}
+
+
+# Dark mode palette (keep in sync with build_dark_mode_mod.py)
+DARK_INK = 0xECEDF0
+DARK_INK_SOFT = 0xB9BDC6
+DARK_CARD = 0x202227
+DARK_PAGE = 0x121316
+DARK_STAGE = 0x0B0C0F
+
+
+def patch_dark_mode_hooks(raw: bytearray) -> bytes:
+    """Runtime dark mode hooks in the small per-class DoABC tags.
+
+    Both read Object.__wfDark, published by KakaoGameSdk.getContextInstance (boot tag). The flag
+    lives on the Object *class*; on Object.prototype it would leak into every for..in loop.
+    - TextFormat color setters: dark neutral text -> light, and the white outline font
+      behind item counts -> dark.
+    - MeshStyle.set color: white icons/labels tinted with 0x444444 ink -> light; untextured
+      near-white page backdrops and edge fades -> dark.
+    """
+    def text_patch(ctx, mn):
+        MN_OBJ, dark = 21, mn["__wfDark"]
+        for mid, reg, t1, t2 in ((10, 1, 2, 3), (3, 3, 6, 7), (29, 3, 6, 7)):
+            rec = ctx.body_by_mid[mid]
+            assert rec["code"][:2] == b"\xd0\x30", f"TextFormat #{mid} signature mismatch"
+            a = Asm(ctx)
+            a.getlex(MN_OBJ).getproperty(dark).branch(0x12, "skip")
+            if mid == 10:
+                # Outline fonts (".../item_thumbnail_font_border") are drawn behind the digits
+                a.getlocal(1).pushint_val(0xFAFAFA).ifne("not_outline")
+                a.getlocal(0).getproperty(mn["font"]).pushstr("scene/general/font/item_thumbnail_font_border").ifne("not_outline")
+                a.pushint_val(DARK_CARD).emit(b"\x74").setlocal(1).jump("skip")
+                a.label("not_outline")
+            for shift, reg_out in ((16, t1), (8, t2)):
+                a.getlocal(reg).pushbyte(shift).emit(b"\xA6").pushint_val(0xFF).emit(b"\xA8").setlocal(reg_out)
+            def blue():
+                a.getlocal(reg).pushint_val(0xFF).emit(b"\xA8")
+            blue(); a.pushint_val(0x90).ifge("skip")
+            a.getlocal(t1).pushint_val(0x90).ifge("skip")
+            a.getlocal(t2).pushint_val(0x90).ifge("skip")
+            blue(); a.getlocal(t2).subtract().pushbyte(36).ifge("skip")
+            blue(); a.getlocal(t2).subtract().pushint_val(-36).branch(0x16, "skip")
+            a.getlocal(t1).getlocal(t2).subtract().pushbyte(36).ifge("skip")
+            a.getlocal(t1).getlocal(t2).subtract().pushint_val(-36).branch(0x16, "skip")
+            a.getlocal(t2).pushbyte(0x58).ifge("mid")
+            a.pushint_val(DARK_INK).emit(b"\x74").setlocal(reg).jump("skip")
+            a.label("mid")
+            a.pushint_val(DARK_INK_SOFT).emit(b"\x74").setlocal(reg)
+            a.label("skip")
+            rec["code"] = splice_and_relocate(rec["code"], 2, 0, a.build())
+            rec["lc"] = max(rec["lc"], t2 + 1)
+            rec["ms"] = max(rec["ms"], 8)
+
+    def mesh_patch(ctx, mn):
+        rec = ctx.body_by_mid[25]
+        assert rec["code"][:9] == bytes.fromhex("d030 2400 d7 6013 6646"), "MeshStyle.set color signature mismatch"
+        a = Asm(ctx)
+        a.getlex(77).getproperty(mn["__wfDark"]).branch(0x12, "skip")
+        a.getlocal(0).getproperty(11).pushnull().ifeq("solid")
+        a.getlocal(1).pushint_val(0x444444).ifne("skip")
+        a.pushint_val(DARK_INK).emit(b"\x74").setlocal(1).jump("skip")
+        a.label("solid")  # untextured quads: page backdrops and edge fades
+        for c in (0xFAFAFA, 0xF5F5F5, 0xEAEAEA, 0xE2E2E2):
+            a.getlocal(1).pushint_val(c).ifeq("page")
+        a.jump("skip")
+        a.label("page")
+        a.pushint_val(DARK_PAGE).emit(b"\x74").setlocal(1)
+        a.label("skip")
+        rec["code"] = splice_and_relocate(rec["code"], 2, 0, a.build())
+
+    def stage_patch(ctx, mn):
+        # The stage clears to white; it shows through dialog fades and blurred page edges.
+        rec = ctx.body_by_mid[18]
+        assert rec["code"] == bytes.fromhex("d030600948"), "Stage.get color signature mismatch"
+        a = Asm(ctx)
+        a.getlex(77).getproperty(mn["__wfDark"]).branch(0x12, "skip")
+        a.pushint_val(DARK_STAGE).emit(b"\x74").returnvalue()
+        a.label("skip")
+        rec["code"] = splice_and_relocate(rec["code"], 2, 0, a.build())
+
+    hooks = {
+        "starling/display/Stage": (("__wfDark",), stage_patch),
+        "starling/text/TextFormat": (("font", "__wfDark"), text_patch),
+        "starling/styles/MeshStyle": (("__wfDark",), mesh_patch),
+    }
+    done = set()
+    pos = 8 + (5 + (raw[8] >> 3) * 4 + 7) // 8 + 4
+    while pos < len(raw):
+        tag_start = pos
+        th = struct.unpack_from("<H", raw, pos)[0]
+        pos += 2
+        tlen = th & 0x3F
+        if tlen == 0x3F:
+            tlen = struct.unpack_from("<I", raw, pos)[0]
+            pos += 4
+        if th >> 6 == 82:
+            body = bytes(raw[pos:pos + tlen])
+            nul = body.index(b"\x00", 4)
+            name = body[4:nul].decode("utf-8", errors="replace")
+            if name in hooks:
+                names, fn = hooks[name]
+                abc, mn = add_public_multinames(body[nul + 1:], names)
+                ctx = AbcContext(abc)
+                fn(ctx, mn)
+                for rec in ctx.bodies:
+                    parse_instructions(rec["code"])
+                new_body = body[:nul + 1] + ctx.rebuild()
+                new_tag = struct.pack("<HI", (82 << 6) | 0x3F, len(new_body)) + new_body
+                raw[tag_start:pos + tlen] = new_tag
+                pos = tag_start + len(new_tag)
+                done.add(name)
+                continue
+        pos += tlen
+    assert done == set(hooks), f"dark mode hook classes not found: {set(hooks) - done}"
+    struct.pack_into("<I", raw, 4, len(raw))
+    return bytes(raw)
+
+
 def main() -> None:
     raw_args = sys.argv[1:]
     target_fps = 240
@@ -2329,7 +2484,7 @@ def main() -> None:
 
     # Widescreen UI & background patches inside DoABC boot_ffc6
     patched_raw = patch_widescreen_abc(raw, float(target_fps), any_beads=any_beads)
-
+    patched_raw = patch_dark_mode_hooks(bytearray(patched_raw))
     out = patched_raw[:8] + zlib.compress(patched_raw[8:], level=6)
     assert struct.unpack_from("<I", out, 4)[0] == len(patched_raw)
     open(dst, "wb").write(out)
