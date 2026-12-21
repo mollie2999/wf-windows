@@ -1070,6 +1070,20 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
             if (_wcsicmp(fl, dl) != 0) CopyFileW(fl, dl, FALSE);
             /* Keep WorldFlipperLauncher.exe untouched: EndUpdateResourceW corrupts MinGW COFF metadata if unstripped. */
             post_log(hwnd, L"[launcher] Installed WorldFlipperLauncher.exe.");
+            /* Take the launcher's buttons and icons out of the APK's bundle.zip now. The launcher does it
+             * itself on first start if this fails. */
+            wchar_t cmd[MAX_PATH + 120];
+            STARTUPINFOW si = { .cb = sizeof(si) };
+            PROCESS_INFORMATION pi = {0};
+            DWORD code = 1;
+            swprintf(cmd, sizeof(cmd) / sizeof(wchar_t), L"\"%ls\" --prepare-ui", dl);
+            if (CreateProcessW(dl, cmd, NULL, NULL, FALSE, 0, NULL, job->out_dir, &si, &pi)) {
+                if (WaitForSingleObject(pi.hProcess, 60000) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+            post_log(hwnd, code == 0 ? L"[launcher] Extracted the game's menu art for the launcher."
+                                     : L"[launcher] Menu art not extracted yet; the launcher will try again when it starts.");
         }
     }
 

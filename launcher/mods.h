@@ -25,9 +25,9 @@ int  mods_set_enabled_by_name(const wchar_t *zip_name, int enabled);
 HWND mods_create_panel(HWND parent, HINSTANCE hInst, int x, int y, int w, int h,
                        int portable_cdn, int dpi,
                        HFONT font, HFONT fontBold, HFONT fontSmall, HFONT fontTitle,
-                       HBRUSH hBgBrush, HBRUSH hCardBrush,
                        mods_change_cb_t on_change, void *userdata);
 void mods_panel_set_portable(HWND panel, int portable_cdn);
 void mods_panel_refresh(HWND panel);
+void mods_panel_theme(HWND panel); /* re-read the colours after wf_set_dark() */
 
 #endif

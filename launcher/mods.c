@@ -28,8 +28,6 @@
 #define IDC_MOD_VANILLA  207
 #define IDC_MOD_STATUS   208
 #define IDC_MOD_APPLY    209
-#define IDC_MOD_TITLE    210
-#define IDC_MOD_DESC     211
 #define IDC_MOD_HINT     212
 
 typedef struct {
@@ -74,9 +72,8 @@ typedef struct {
     int dpi;
     int w;
     int h;
-    int list_x, list_y, list_w, list_h;
     int card_x, card_y, card_w, card_h;
-    int bar_x, bar_y, bar_w, bar_h;
+    HIMAGELIST checks;
     mod_list_t list;
     HWND hPanel;
     HWND hList;
@@ -90,8 +87,6 @@ typedef struct {
     HFONT fontBold;
     HFONT fontSmall;
     HFONT fontTitle;
-    HBRUSH hBgBrush;
-    HBRUSH hCardBrush;
     int loading_list;
     int assets_loaded;
     int needs_apply;
@@ -1279,7 +1274,7 @@ static void refresh_listview(mod_panel_ctx_t *ctx, int keep_sel) {
 
         wchar_t cnt[32];
         if (ctx->list.items[i].asset_count > 0) {
-            swprintf(cnt, 32, L"%u", ctx->list.items[i].asset_count);
+            swprintf(cnt, 32, L"%u files", ctx->list.items[i].asset_count);
         } else {
             wcscpy(cnt, L"Invalid");
         }
@@ -1472,15 +1467,19 @@ static LRESULT CALLBACK mods_panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
+            HDC target = BeginPaint(hwnd, &ps);
             if (ctx) {
+                wf_buffer_t b;
+                RECT rc = { 0, 0, ctx->w, ctx->h };
+                int d = ctx->dpi;
+                HDC hdc = wf_buffer_begin(&b, target, &rc);
                 wf_fill_rect(hdc, 0, 0, ctx->w, ctx->h, WF_CLR_BG);
-                wf_draw_card(hdc, ctx->card_x, ctx->card_y, ctx->card_w, ctx->card_h, ctx->dpi);
-                /* Subtle divider between ListView and toolbar strip */
-                wf_fill_rect(hdc, ctx->card_x + 1, ctx->bar_y - wf_sc(7, ctx->dpi),
-                             ctx->card_w - 2, 1, WF_CLR_BORDER);
-                /* Clean thin border around ListView */
-                wf_draw_frame(hdc, ctx->hList, hwnd, WF_CLR_BORDER);
+                wf_draw_title(hdc, ctx->fontTitle, L"Mods", 0, wf_sc(50, d), ctx->w, d);
+                wf_draw_card(hdc, ctx->card_x, ctx->card_y, ctx->card_w, ctx->card_h, d);
+                wf_text(hdc, ctx->fontSmall, WF_CLR_MUTED, L"Starpoint .zip mods. Lower rows take priority.",
+                        ctx->card_x + wf_sc(18, d), ctx->card_y + wf_sc(8, d), ctx->card_w - wf_sc(36, d), wf_sc(20, d), DT_LEFT);
+                launcher_paint_header(hdc, ctx->w);
+                wf_buffer_end(&b);
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -1489,16 +1488,9 @@ static LRESULT CALLBACK mods_panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (!ctx) break;
             HDC hdc = (HDC)wp;
             HWND ctrl = (HWND)lp;
-            int id = GetDlgCtrlID(ctrl);
-            SetBkMode(hdc, TRANSPARENT);
-            if (id == IDC_MOD_TITLE) {
-                SetTextColor(hdc, WF_CLR_TEXT);
-            } else if (id == IDC_MOD_STATUS) {
-                SetTextColor(hdc, ctx->needs_apply ? WF_CLR_AMBER : WF_CLR_MUTED);
-            } else {
-                SetTextColor(hdc, WF_CLR_MUTED);
-            }
-            return (LRESULT)ctx->hBgBrush;
+            SetBkColor(hdc, WF_CLR_BG);
+            SetTextColor(hdc, GetDlgCtrlID(ctrl) == IDC_MOD_STATUS && ctx->needs_apply ? WF_CLR_AMBER : WF_CLR_MUTED);
+            return (LRESULT)wf_dc_brush(hdc, WF_CLR_BG);
         }
         case WM_DRAWITEM: {
             if (!ctx) break;
@@ -1616,6 +1608,8 @@ static LRESULT CALLBACK mods_panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_DESTROY:
             if (ctx) {
                 mod_list_free(&ctx->list);
+                ListView_SetImageList(ctx->hList, NULL, LVSIL_STATE);
+                ImageList_Destroy(ctx->checks);
                 free(ctx);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             }
@@ -1632,10 +1626,21 @@ static HWND panel_ctrl(HWND parent, HFONT font, const wchar_t *cls, const wchar_
     return c;
 }
 
+void mods_panel_theme(HWND panel) {
+    mod_panel_ctx_t *ctx = panel ? (mod_panel_ctx_t *)GetWindowLongPtrW(panel, GWLP_USERDATA) : NULL;
+    if (!ctx || !ctx->hList) return;
+    ListView_SetBkColor(ctx->hList, WF_CLR_CARD);
+    ListView_SetTextBkColor(ctx->hList, WF_CLR_CARD);
+    ListView_SetTextColor(ctx->hList, WF_CLR_TEXT);
+    HIMAGELIST old = ctx->checks;
+    ctx->checks = wf_check_images(wf_sc(32, ctx->dpi), WF_CLR_CARD);
+    ListView_SetImageList(ctx->hList, ctx->checks, LVSIL_STATE);
+    if (old) ImageList_Destroy(old);
+}
+
 HWND mods_create_panel(HWND parent, HINSTANCE hInst, int x, int y, int w, int h,
                        int portable_cdn, int dpi,
                        HFONT font, HFONT fontBold, HFONT fontSmall, HFONT fontTitle,
-                       HBRUSH hBgBrush, HBRUSH hCardBrush,
                        mods_change_cb_t on_change, void *userdata) {
     static int class_reg = 0;
     if (!class_reg) {
@@ -1662,28 +1667,14 @@ HWND mods_create_panel(HWND parent, HINSTANCE hInst, int x, int y, int w, int h,
     ctx->fontBold = fontBold;
     ctx->fontSmall = fontSmall;
     ctx->fontTitle = fontTitle;
-    ctx->hBgBrush = hBgBrush;
-    ctx->hCardBrush = hCardBrush;
     ctx->on_change = on_change;
     ctx->userdata = userdata;
 
-    int pad = wf_sc(24, dpi);
-    int cw = w - pad * 2;
+    int pad = wf_sc(24, dpi), cw = w - pad * 2, bh = wf_sc(38, dpi);
     ctx->card_x = pad;
-    ctx->card_y = wf_sc(66, dpi);
+    ctx->card_y = wf_sc(104, dpi);
     ctx->card_w = cw;
-    ctx->card_h = h - ctx->card_y - wf_sc(56, dpi);
-
-    int bar_h = wf_sc(30, dpi);
-    ctx->bar_x = ctx->card_x + wf_sc(10, dpi);
-    ctx->bar_y = ctx->card_y + ctx->card_h - bar_h - wf_sc(9, dpi);
-    ctx->bar_w = ctx->card_w - wf_sc(20, dpi);
-    ctx->bar_h = bar_h;
-
-    ctx->list_x = ctx->card_x + wf_sc(10, dpi);
-    ctx->list_y = ctx->card_y + wf_sc(10, dpi);
-    ctx->list_w = ctx->card_w - wf_sc(20, dpi);
-    ctx->list_h = ctx->bar_y - ctx->list_y - wf_sc(15, dpi);
+    ctx->card_h = wf_sc(404, dpi);
 
     HWND panel = CreateWindowExW(
         0, L"WFStarpointModsPanel", L"",
@@ -1692,67 +1683,48 @@ HWND mods_create_panel(HWND parent, HINSTANCE hInst, int x, int y, int w, int h,
     );
     if (!panel) { free(ctx); return NULL; }
 
-    panel_ctrl(panel, fontTitle, L"STATIC", L"Mods", 0, 0, pad, wf_sc(18, dpi), cw, wf_sc(26, dpi), IDC_MOD_TITLE);
-    panel_ctrl(panel, fontSmall, L"STATIC",
-               L"Starpoint .zip archives (production/upload/...). Lower rows take priority.",
-               0, 0, pad, wf_sc(44, dpi), cw, wf_sc(18, dpi), IDC_MOD_DESC);
-
+    int lx = pad + wf_sc(12, dpi), lw = cw - wf_sc(24, dpi), by = ctx->card_y + ctx->card_h - bh * 2 - wf_sc(12, dpi);
+    int ly = ctx->card_y + wf_sc(34, dpi);
     ctx->hList = panel_ctrl(panel, font, WC_LISTVIEWW, L"",
-                            LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
-                            0, ctx->list_x, ctx->list_y, ctx->list_w, ctx->list_h, IDC_MOD_LIST);
+                            LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOCOLUMNHEADER | WS_TABSTOP,
+                            0, lx, ly, lw, by - ly - wf_sc(8, dpi), IDC_MOD_LIST);
     ListView_SetExtendedListViewStyle(ctx->hList, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    mods_panel_theme(panel);
 
-    int col_files = wf_sc(62, dpi);
-    int col_size = wf_sc(76, dpi);
-    int col_name = ctx->list_w - col_files - col_size;
-    if (col_name < wf_sc(160, dpi)) col_name = wf_sc(160, dpi);
+    int col_files = wf_sc(76, dpi);
+    int col_size = wf_sc(74, dpi);
 
     LVCOLUMNW col;
     memset(&col, 0, sizeof(col));
     col.mask = LVCF_TEXT | LVCF_WIDTH;
-    col.pszText = (LPWSTR)L"Mod Archive"; col.cx = col_name;  ListView_InsertColumn(ctx->hList, 0, &col);
+    col.pszText = (LPWSTR)L"Mod Archive"; col.cx = lw - col_files - col_size;  ListView_InsertColumn(ctx->hList, 0, &col);
     col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
     col.fmt = LVCFMT_RIGHT;
     col.pszText = (LPWSTR)L"Files";       col.cx = col_files; ListView_InsertColumn(ctx->hList, 1, &col);
     col.pszText = (LPWSTR)L"Size";        col.cx = col_size;  ListView_InsertColumn(ctx->hList, 2, &col);
 
-    int bx = ctx->bar_x, by = ctx->bar_y, bh = wf_sc(28, dpi), gap = wf_sc(6, dpi);
-    HWND hAdd = panel_ctrl(panel, fontSmall, L"BUTTON", L"Add .zip...", BS_OWNERDRAW | WS_TABSTOP, 0,
-                           bx, by, wf_sc(78, dpi), bh, IDC_MOD_ADD);
-    wf_attach_hover(hAdd, WF_BTN_SECONDARY);
-    bx += wf_sc(78, dpi) + gap;
+    /* Two rows of buttons under the list */
+    const struct { const wchar_t *label; int id, row, x, w; HWND *out; } btns[] = {
+        { L"Add mod...",      IDC_MOD_ADD,     0, 0,   132, NULL },
+        { L"Remove",          IDC_MOD_REMOVE,  0, 132, 108, &ctx->hRemove },
+        { L"Up",              IDC_MOD_UP,      0, 240, 80,  &ctx->hUp },
+        { L"Down",            IDC_MOD_DOWN,    0, 320, 88,  &ctx->hDown },
+        { L"Open folder",     IDC_MOD_OPEN,    1, 0,   204, NULL },
+        { L"Restore vanilla", IDC_MOD_VANILLA, 1, 204, 204, &ctx->hVanilla },
+    };
+    for (size_t i = 0; i < sizeof(btns) / sizeof(btns[0]); i++) {
+        HWND b = panel_ctrl(panel, font, L"BUTTON", btns[i].label, BS_OWNERDRAW | WS_TABSTOP, 0,
+                            lx + wf_sc(btns[i].x, dpi), by + btns[i].row * bh, wf_sc(btns[i].w, dpi), bh, btns[i].id);
+        wf_attach_hover(b, WF_BTN_SECONDARY);
+        if (btns[i].out) *btns[i].out = b;
+    }
 
-    ctx->hRemove = panel_ctrl(panel, fontSmall, L"BUTTON", L"Remove", BS_OWNERDRAW | WS_TABSTOP, 0,
-                              bx, by, wf_sc(62, dpi), bh, IDC_MOD_REMOVE);
-    wf_attach_hover(ctx->hRemove, WF_BTN_SECONDARY);
-    bx += wf_sc(62, dpi) + gap;
-
-    ctx->hUp = panel_ctrl(panel, fontSmall, L"BUTTON", L"Up", BS_OWNERDRAW | WS_TABSTOP, 0,
-                          bx, by, wf_sc(38, dpi), bh, IDC_MOD_UP);
-    wf_attach_hover(ctx->hUp, WF_BTN_SECONDARY);
-    bx += wf_sc(38, dpi) + gap;
-
-    ctx->hDown = panel_ctrl(panel, fontSmall, L"BUTTON", L"Down", BS_OWNERDRAW | WS_TABSTOP, 0,
-                            bx, by, wf_sc(48, dpi), bh, IDC_MOD_DOWN);
-    wf_attach_hover(ctx->hDown, WF_BTN_SECONDARY);
-
-    int r_open_w = wf_sc(82, dpi);
-    int r_van_w = wf_sc(64, dpi);
-    int rx = ctx->card_x + ctx->card_w - wf_sc(10, dpi) - r_open_w;
-    HWND hOpen = panel_ctrl(panel, fontSmall, L"BUTTON", L"Open Folder", BS_OWNERDRAW | WS_TABSTOP, 0,
-                            rx, by, r_open_w, bh, IDC_MOD_OPEN);
-    wf_attach_hover(hOpen, WF_BTN_SECONDARY);
-    rx -= (r_van_w + gap);
-    ctx->hVanilla = panel_ctrl(panel, fontSmall, L"BUTTON", L"Vanilla", BS_OWNERDRAW | WS_TABSTOP, 0,
-                               rx, by, r_van_w, bh, IDC_MOD_VANILLA);
-    wf_attach_hover(ctx->hVanilla, WF_BTN_SECONDARY);
-
-    int sy = ctx->card_y + ctx->card_h + wf_sc(12, dpi);
-    int apply_w = wf_sc(90, dpi);
-    ctx->hStatus = panel_ctrl(panel, fontSmall, L"STATIC", L"", SS_CENTERIMAGE, 0,
-                              pad, sy, cw - apply_w - wf_sc(10, dpi), wf_sc(28, dpi), IDC_MOD_STATUS);
-    ctx->hApply = panel_ctrl(panel, fontSmall, L"BUTTON", L"Apply Now", BS_OWNERDRAW | WS_TABSTOP, 0,
-                             pad + cw - apply_w, sy, apply_w, wf_sc(28, dpi), IDC_MOD_APPLY);
+    int sy = ctx->card_y + ctx->card_h + wf_sc(10, dpi);
+    int apply_w = wf_sc(112, dpi);
+    ctx->hStatus = panel_ctrl(panel, fontSmall, L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS, 0,
+                              pad, sy, cw - apply_w - wf_sc(8, dpi), bh, IDC_MOD_STATUS);
+    ctx->hApply = panel_ctrl(panel, font, L"BUTTON", L"Apply now", BS_OWNERDRAW | WS_TABSTOP, 0,
+                             pad + cw - apply_w, sy, apply_w, bh, IDC_MOD_APPLY);
     wf_attach_hover(ctx->hApply, WF_BTN_SECONDARY);
 
     update_panel_buttons(ctx);
