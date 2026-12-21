@@ -2641,6 +2641,19 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         emit_safe_area_width(&a_pill);
         a_pushdbl(&a_pill, 1200.0); a_br(&a_pill, 0x15, "hdr_pill_skip"); /* iflt */
         a_getlocal(&a_pill, 1); a_pushfalse(&a_pill); a_setprop(&a_pill, MN_VISIBLE);
+        /* Flipperpedia "Notes" card (#65881): a white sprite created in code, so tint it when dark */
+        {
+            static const uint8_t pat_nt[7] = { 0x80, 0xe3, 0x27, 0x80, 0xe3, 0x27, 0xd5 };
+            abc_body_t *b_nt = abc_find_body(&ctx, 65881);
+            size_t off_nt = 0;
+            if (!b_nt) { set_err(err, err_cap, "method 65881 not found"); goto cleanup; }
+            if (!find_unique_pattern(b_nt->code, b_nt->code_len, pat_nt, sizeof(pat_nt), &off_nt,
+                                     "notes card", err, err_cap)) goto cleanup;
+            asm_free(&a); asm_init(&a, &ctx);
+            a_getlocal(&a, 1); a_pushthemed(&a, 0xFFFFFF, 0x202227); a_setprop(&a, 139); /* color */
+            if (!apply_splice(b_nt, off_nt + sizeof(pat_nt), 0, &a, err, err_cap)) goto cleanup;
+        }
+
         /* Local 19 = dark mode; also refresh the flag on the Object class (never Object.prototype) */
         a_pushbyte(&a_pill, 0); a_setlocal(&a_pill, 19);
         a_getlex(&a_pill, MN_KAKAO_CLS); a_getprop(&a_pill, MN_KAKAO_INST);
