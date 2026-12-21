@@ -23,7 +23,7 @@
 #include "dark_ui.h"
 #include "mods.h"
 
-#define BUILDER_VERSION "1"
+#define BUILDER_VERSION "2" /* bump when rules or colours change, so existing zips are rebuilt */
 #define STAMP_NAME "darkmode.txt" /* not under production/, so the mod installer ignores it */
 #define PATH_CAP (MAX_PATH + 256)
 
@@ -35,7 +35,7 @@ static wchar_t g_dir[MAX_PATH];
 
 enum {
     TF_KEEP, TF_INVERT, TF_INK, TF_TEXT, TF_TEXT_DISABLED, TF_RANK_BADGE, TF_FLAT, TF_NIGHT,
-    TF_CARD_SHADED, TF_FLIP_LIGHTNESS, TF_SPEECH_BUBBLE, TF_STORY_CELL
+    TF_CARD_SHADED, TF_FLIP_LIGHTNESS, TF_SPEECH_BUBBLE, TF_STORY_CELL, TF_FRAME
 };
 
 typedef struct {
@@ -61,7 +61,7 @@ static const rule_t k_rules_general[] = {
     { "bg-assets/", TF_INVERT, 0 },
     { "border_box-assets/border_box_(fafafa|eaeaea|ffffff|transparent_(dddddd|333333)|4_)", TF_INVERT, 0 },
     { "circle-assets/color(fafafa|c9c9c9|000000_radius71)|circle_radius_fafafa", TF_INVERT, 0 },
-    { "component-assets/(check_box_off|party_group_tab|progress_stepper_background_inactive|switch_button_(locked|bg_locked)|slider_track_off)", TF_INVERT, 0 },
+    { "component-assets/(check_box_off_blank|party_group_tab|progress_stepper_background_inactive|switch_button_(locked|bg_locked)|slider_track_off)", TF_INVERT, 0 },
     { "fade-assets/(colorfafafa_left|shadow_white)", TF_FLAT, 0x121316 },
     { "thumbnail-assets/hollow|outside_bg_float_fafafa|general_base_inner_box|general_bg_sub|bg0101", TF_CARD_SHADED, 0 },
     { "fake_alpha_mask_fafafa|frame-assets/|gauge-assets/home_name_bg", TF_INVERT, 0 },
@@ -74,21 +74,25 @@ static const rule_t k_rules_general[] = {
     { "list_cell-assets/quest_select_story_bg_", TF_STORY_CELL, 0 },
     { "quest_bg_panel|loading_bg_panel|tile-assets/", TF_INVERT, 0 },
     { "special_button-assets/(character_top_button_base|contents_guide_toast|home_feature_banner_bg|home_stage_node_(balloon|cover)|main_quest_guide_icon_background_home|shop_special_pack_gacha_rate|slope_button$|top_side_button_background)", TF_INVERT, 0 },
-    { "thumbnail-assets/(\\w*frame\\w*|hollow\\w*|item_number_background|item_empty|item_short_empty|item_white|item_short_white|party_\\w*(tone|background|empty)\\w*|\\w*element_background\\w*|news_tile_bg|character_list_pattern)", TF_INVERT, 0 },
+    { "thumbnail-assets/(item_white|item_short_white|party_empty_plus)", TF_KEEP, 0 },
+    { "thumbnail-assets/(character_list|party)_\\w*frame(?!\\w*overlay)", TF_FRAME, 0 },
+    { "vector_icon_color-assets/(ex_boost_empty|main_character_not_set|sub_progress_check_off)", TF_INVERT, 0 },
+    { "thumbnail-assets/(\\w*frame\\w*|hollow\\w*|item_number_background|item_empty|item_short_empty|party_\\w*(tone|background|empty)\\w*|\\w*element_background\\w*|news_tile_bg|character_list_pattern)", TF_INVERT, 0 },
     { "vector_icon_color-assets/(arrow_|plus|minus|copy_|emotion|\\w*_inactive|\\w*disabled?)", TF_INK, 0 },
     { "pixelart-assets/background_town_hall", TF_NIGHT, 0 },
     { NULL, 0, 0 }
 };
 static const rule_t k_rules_chapter_select[] = {
-    { "(top|bottom)_line|light_gradation", TF_INVERT, 0 },
+    { "(top|bottom)_line|light_gradation|_not_selected", TF_INVERT, 0 },
     { NULL, 0, 0 }
 };
 static const rule_t k_rules_character[] = {
     { "background", TF_NIGHT, 0 },
+    { "-assets/(status_frame|type_label_bg|leader_attack_bg)", TF_INVERT, 0 },
     { NULL, 0, 0 }
 };
 static const rule_t k_rules_login_bonus[] = {
-    { "light_dialog_header|week_balloon_frame|period_bg|next_thumbnail_box", TF_INVERT, 0 },
+    { "week_balloon_frame|period_bg|next_thumbnail_box", TF_INVERT, 0 },
     { NULL, 0, 0 }
 };
 static const rule_t k_rules_player_profile[] = {
@@ -106,7 +110,7 @@ static const rule_t k_rules_town[] = {
     { NULL, 0, 0 }
 };
 static const rule_t k_rules_encyclopedia[] = {
-    { "_background$|_bg$", TF_NIGHT, 0 },
+    { "keyword_list_all_header_background", TF_NIGHT, 0 },
     { NULL, 0, 0 }
 };
 
@@ -187,7 +191,7 @@ static const char *const k_buckets[] = {
     "bundle", "medium_bundle", "medium_upload", "upload", "android_medium_upload", "android_upload"
 };
 static const char k_tintable[] =
-    "bg-assets/colorffffff(_round\\d+)?$|general_fill_ffffff|label-assets/|general_dot_gradation|water_mark|"
+    "bg-assets/colorffffff(_round\\d+)?$|general_fill_ffffff|label-assets/|general_dot_gradation|water_mark|general_btnmask_base|"
     "circle-assets/colorffffff";
 
 /* ------------------------------------------------------------------------- */
@@ -407,6 +411,13 @@ static void transform(px_t *px, size_t n, int fn, uint32_t arg) {
             px_invert(&q);
             c[0] = q.r; c[1] = q.g; c[2] = q.b;
             blend(p, c, w);
+            break;
+        }
+        case TF_FRAME: { /* white frames go dark; the dark hairline around the portrait stays dark */
+            px_t q = *p;
+            px_invert(&q);
+            c[0] = q.r; c[1] = q.g; c[2] = q.b;
+            blend(p, c, clamp((l - 0x70) / 0x30, 0, 1));
             break;
         }
         default:
@@ -695,13 +706,13 @@ static uint8_t *amf_encode(const val_t *v, size_t *len) {
 /* Layout tints                                                              */
 /* ------------------------------------------------------------------------- */
 
-static uint32_t tint(uint32_t c, int is_label) {
+static uint32_t tint(uint32_t c, int is_label, int keep_white) {
     int r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
     int mx = max(r, max(g, b)), mn = min(r, min(g, b));
     if (mx - mn > 12) return c;
     if (is_label && mx < 0x60) return 0x3A3D45;
     if (mn < 0xA0) return c;
-    if (is_label && r == 255) return c; /* label tinted at runtime */
+    if (keep_white && r == 255) return c; /* tinted at runtime */
     double m[3];
     ramp((r + g + b) / 3.0, m);
     return (uint32_t)m[0] << 16 | (uint32_t)m[1] << 8 | (uint32_t)m[2];
@@ -722,10 +733,11 @@ static int relayout(val_t *root, arena_t *ar) {
             p[path->s.len] = 0;
             if (!re_search(k_tintable, p)) continue;
             int is_label = strstr(p, "label-assets/") != NULL;
+            int keep_white = is_label || strstr(p, "btnmask");
             if (col && col->t == 6 && col->s.len < 16) {
                 char h[16] = {0};
                 memcpy(h, col->s.p, col->s.len);
-                uint32_t c = (uint32_t)strtoul(h, NULL, 16), d = tint(c, is_label);
+                uint32_t c = (uint32_t)strtoul(h, NULL, 16), d = tint(c, is_label, keep_white);
                 char *s = d != c ? (char *)ar_alloc(ar, 16) : NULL;
                 if (s) {
                     col->s.len = (uint32_t)snprintf(s, 16, "0x%06X", (unsigned)d);
@@ -738,7 +750,7 @@ static int relayout(val_t *root, arena_t *ar) {
                 val_t *fc = get(f->v, "color");
                 int c;
                 if (!num(fc, &c)) continue;
-                uint32_t d = tint((uint32_t)c, is_label);
+                uint32_t d = tint((uint32_t)c, is_label, keep_white);
                 if (d != (uint32_t)c) { fc->t = 4; fc->i = (int32_t)d; n++; }
             }
         }
