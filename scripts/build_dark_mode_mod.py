@@ -5,6 +5,8 @@ Nothing is redrawn by hand: every sprite is recoloured pixel by pixel from the v
 shapes, anti-aliasing and pixel art stay exactly aligned. Runtime text/tint colours are handled
 by patch_dark_mode_hooks() in patch_swf_medium.py.
 
+The launcher does the same natively (launcher/dark_ui.c); keep the rules, colours and layout list in sync.
+
 usage: build_dark_mode_mod.py <game dir> <Local Store dir> <out.zip>
 """
 import hashlib, io, os, re, struct, sys, zipfile, zlib

@@ -16,6 +16,10 @@ void mods_get_counts(int *out_enabled, int *out_total);
 void mods_get_summary(int portable_cdn, wchar_t *out_short, size_t short_cap, wchar_t *out_status, size_t status_cap);
 int  mods_needs_apply(int portable_cdn);
 int  mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, int *out_deferred);
+/* Version of the finished game download in `download_dir`; empty when there is none. */
+void mods_read_base_version(const wchar_t *download_dir, wchar_t *out, size_t cap);
+/* After a game data update: undo applied mods, except in files the update replaced. */
+void mods_undo_outdated(int portable_cdn);
 int  mods_set_enabled_by_name(const wchar_t *zip_name, int enabled);
 
 HWND mods_create_panel(HWND parent, HINSTANCE hInst, int x, int y, int w, int h,

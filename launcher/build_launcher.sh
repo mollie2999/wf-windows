@@ -31,7 +31,7 @@ echo "[launcher] Compiling miniz..."
 echo "[launcher] Compiling $OUT_EXE..."
 "$CC64" -O2 -Wall -Wextra -mwindows -municode \
     -I"$MINIZ_DIR" \
-    "$SCRIPT_DIR/launcher.c" "$SCRIPT_DIR/mods.c" "$SCRIPT_DIR/reflipped.c" "$MINIZ_OBJ" "$RES_OBJ" \
+    "$SCRIPT_DIR/launcher.c" "$SCRIPT_DIR/mods.c" "$SCRIPT_DIR/dark_ui.c" "$SCRIPT_DIR/reflipped.c" "$MINIZ_OBJ" "$RES_OBJ" \
     -o "$OUT_EXE" \
     -lwinhttp -lcomctl32 -lcomdlg32 -luser32 -lgdi32 -lshell32 -ladvapi32 -static-libgcc
 

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "mods.h"
+#include "dark_ui.h"
 #include "reflipped.h"
 #include "theme.h"
 
@@ -143,6 +144,11 @@ static int g_cur_w = 540;
 static int g_cur_h = 960;
 static int g_cur_mode = 0; /* 0 = Windowed, 1 = Borderless, 2 = Fullscreen */
 static int g_cur_dark_mode = 0;
+static int g_dark_percent = -1;      /* >= 0 while DarkModeUI.zip is being generated */
+static int g_launch_after_build = 0;
+static int g_dark_failed = 0;
+#define WM_DARK_PROGRESS (WM_APP + 60) /* wParam: percent */
+#define WM_DARK_DONE     (WM_APP + 61) /* wParam: success */
 static int g_mod_enabled_count = 0;
 
 static int gcd_int(int a, int b) {
@@ -168,6 +174,7 @@ static void init_paths(void) {
     snprintf(g_ini_path, sizeof(g_ini_path), "%s\\starpoint.ini", g_exe_dir);
     snprintf(g_xml_path, sizeof(g_xml_path), "%s\\META-INF\\AIR\\application.xml", g_exe_dir);
     mods_init(g_exe_dir_w);
+    dark_ui_init(g_exe_dir_w);
 }
 
 static void ini_get(const char *sec, const char *key, const char *def, char *out, DWORD cap) {
@@ -337,9 +344,45 @@ static int setup_portable_cdn(void) {
 
 static void update_dark_mode_button(void) {
     if (g_hDarkMode) {
-        SetWindowTextW(g_hDarkMode, g_cur_dark_mode ? L"Dark mode: On" : L"Dark mode: Off");
+        wchar_t label[32];
+        if (g_dark_percent >= 0) swprintf(label, 32, L"Building %d%%", g_dark_percent);
+        else swprintf(label, 32, L"Dark mode: %ls", g_cur_dark_mode ? L"On" : L"Off");
+        SetWindowTextW(g_hDarkMode, label);
         SetPropW(g_hDarkMode, L"wf_bst", (HANDLE)(INT_PTR)(g_cur_dark_mode ? WF_BTN_SOFT_ACCENT : WF_BTN_SECONDARY));
         InvalidateRect(g_hDarkMode, NULL, TRUE);
+    }
+}
+
+static void set_dark_mode(int on) {
+    g_cur_dark_mode = on;
+    ini_set("starpoint", "dark_mode", on ? "1" : "0");
+    mods_set_enabled_by_name(DARK_UI_ZIP, on);
+    update_dark_mode_button();
+}
+
+static wchar_t g_dark_err[256];
+
+static void dark_build_progress(int percent, void *userdata) {
+    PostMessageW((HWND)userdata, WM_DARK_PROGRESS, (WPARAM)percent, 0);
+}
+
+static DWORD WINAPI dark_build_thread(LPVOID param) {
+    int ok = dark_ui_build((int)(INT_PTR)param, dark_build_progress, g_hMain, g_dark_err, 256);
+    PostMessageW(g_hMain, WM_DARK_DONE, (WPARAM)ok, 0);
+    return 0;
+}
+
+/* Generate the dark UI from the user's own game files in the background. */
+static void start_dark_build(int portable_cdn, int launch_after) {
+    g_dark_percent = 0;
+    g_launch_after_build = launch_after;
+    update_dark_mode_button();
+    HANDLE t = CreateThread(NULL, 0, dark_build_thread, (LPVOID)(INT_PTR)portable_cdn, 0, NULL);
+    if (t) {
+        CloseHandle(t);
+    } else {
+        swprintf(g_dark_err, 256, L"Could not start the build.");
+        PostMessageW(g_hMain, WM_DARK_DONE, 0, 0);
     }
 }
 
@@ -354,7 +397,13 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hu
     ini_set("starpoint", "kb_controls", kb_controls ? "1" : "0");
     ini_set("starpoint", "portable_cdn", portable_cdn ? "1" : "0");
     ini_set("starpoint", "dark_mode", dark_mode ? "1" : "0");
-    mods_set_enabled_by_name(L"DarkModeUI.zip", dark_mode ? 1 : 0);
+    /* Without up-to-date dark images the game would show light text on light panels: stay light until
+     * they can be generated. The saved preference is kept. */
+    if (dark_mode && dark_ui_needs_build(portable_cdn)) {
+        wchar_t err[256];
+        dark_mode = dark_ui_build(portable_cdn, NULL, NULL, err, 256);
+    }
+    mods_set_enabled_by_name(DARK_UI_ZIP, dark_mode ? 1 : 0);
     if (server_url && server_url[0]) ini_set("starpoint", "server_url", server_url);
     if (cdn_url && cdn_url[0]) ini_set("starpoint", "cdn_url", cdn_url);
     ensure_default_controls_section();
@@ -371,6 +420,7 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hu
             MessageBoxW(NULL, mod_err, L"Mod Apply Failed", MB_ICONERROR);
             return 0;
         }
+        if (mod_deferred) dark_mode = 0;
     }
 
     if (dxvk_hud) {
@@ -537,6 +587,14 @@ static void do_launch(HWND hwnd) {
     int hud = (SendMessageW(g_hHud, BM_GETCHECK, 0, 0) == BST_CHECKED);
     int kb = (SendMessageW(g_hKb, BM_GETCHECK, 0, 0) == BST_CHECKED);
     int portable_cdn = (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (g_dark_percent >= 0) {
+        g_launch_after_build = 1; /* launch as soon as the dark UI is ready */
+        return;
+    }
+    if (g_cur_dark_mode && !g_dark_failed && dark_ui_needs_build(portable_cdn) && dark_ui_data_ready(portable_cdn)) {
+        start_dark_build(portable_cdn, 1); /* e.g. the game data was updated */
+        return;
+    }
     char srv[512], cdn[512];
     get_edit_utf8(g_hServer, srv, sizeof(srv));
     get_edit_utf8(g_hCdn, cdn, sizeof(cdn));
@@ -1107,16 +1165,48 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
                 sync_summaries();
             } else if (id == ID_DARK_MODE) {
-                g_cur_dark_mode = !g_cur_dark_mode;
-                ini_set("starpoint", "dark_mode", g_cur_dark_mode ? "1" : "0");
-                mods_set_enabled_by_name(L"DarkModeUI.zip", g_cur_dark_mode ? 1 : 0);
-                update_dark_mode_button();
-                sync_summaries();
+                int portable = (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                if (g_dark_percent >= 0) return 0;
+                if (g_cur_dark_mode || !dark_ui_needs_build(portable)) {
+                    set_dark_mode(!g_cur_dark_mode);
+                    sync_summaries();
+                } else if (dark_ui_data_ready(portable)) {
+                    start_dark_build(portable, 0);
+                } else {
+                    MessageBoxW(hwnd,
+                                L"Dark mode is made from your own game files, and they are not downloaded yet.\n\n"
+                                L"Start the game once, let the in-game download finish, then turn dark mode on.\n\n"
+                                L"Checked for \"asset_download\" in %APPDATA%\\com.kakaogames.wdfp\\Local Store "
+                                L"and next to WorldFlipper.exe.",
+                                L"Dark Mode", MB_ICONINFORMATION);
+                }
             } else if (id == ID_LAUNCH) {
                 do_launch(hwnd);
             } else if (id == ID_QUIT) {
                 PostQuitMessage(0);
             }
+            return 0;
+        }
+        case WM_DARK_PROGRESS:
+            if (g_dark_percent >= 0) {
+                g_dark_percent = (int)wp;
+                update_dark_mode_button();
+            }
+            return 0;
+        case WM_DARK_DONE: {
+            int launch = g_launch_after_build;
+            g_dark_percent = -1;
+            g_launch_after_build = 0;
+            g_dark_failed = !wp;
+            if (wp) {
+                set_dark_mode(1);
+                if (g_hPages[TAB_MODS]) mods_panel_refresh(g_hPages[TAB_MODS]);
+            } else {
+                update_dark_mode_button();
+                MessageBoxW(hwnd, g_dark_err, L"Dark Mode", MB_ICONWARNING);
+            }
+            sync_summaries();
+            if (launch) do_launch(hwnd);
             return 0;
         }
         case WM_CLOSE:
