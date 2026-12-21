@@ -2195,6 +2195,70 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
         rec_td["code"] = bytes(c_td)
         parse_instructions(rec_td["code"])
 
+    # 37. Portal / Gacha feature banner polish:
+    #     - GachaFeaturePageHolderView.draw (#70934): shift MovieContents animation
+    #       (`local 5`) down by +382px in widescreen (safeArea.width > 1200) right after
+    #       synchronize(), putting old animated portal banners right in the middle between
+    #       the 3 portal tabs and the 5 character pedestals.
+    #     - GachaFeaturePageHolderView.getSkillPreviewAssetDisplay (#70933): in widescreen
+    #       (safeArea.width > 1200), add soft #F5F5F5 side fades and outer solid masks on
+    #       both sides of the 1440px battle frame [0 .. 1440] in contentsLayer coordinates
+    #       (NOT rect.x, which is shifted right by (safeArea.width - 1440) / 2).
+    rec_gfd = ctx.body_by_mid[70934]
+    pat_gfd_sync = bytes.fromhex("62 05 4f b4 28 00")
+    pos_gfd_sync = find_pattern(rec_gfd["code"], pat_gfd_sync, "#70934 MovieContents synchronize()")
+    a_gfd = Asm(ctx)
+    a_gfd.findproperty(MN_SAFE_AREA).getproperty(MN_SAFE_AREA).getproperty(MN_WIDTH)
+    a_gfd.convert_d().pushdbl_val(1200.0).iflt("gfd_skip")
+    a_gfd.getlocal(5).pushdbl_val(382.0).initproperty(MN_Y)
+    a_gfd.label("gfd_skip")
+    rec_gfd["code"] = splice_and_relocate(rec_gfd["code"], pos_gfd_sync + len(pat_gfd_sync), 0, a_gfd.build())
+    parse_instructions(rec_gfd["code"])
+    rec_gfd["ms"] = max(rec_gfd["ms"], 6)
+
+    rec_gsp = ctx.body_by_mid[70933]
+    pat_gsp_act = bytes.fromhex("62 05 4f e6 83 03 00")
+    pos_gsp_act = find_pattern(rec_gsp["code"], pat_gsp_act, "#70933 battleView.activateView()")
+    a_gsp = Asm(ctx)
+    fade_rgb = 0xF5F5F5
+    fade_w = 180.0
+    mask_pad = 2400.0
+    # local 1 = contentsLayer, local 4 = rect (y/height used; horizontal frame is [0 .. 1440])
+    # local 6 = q, local 7 = left_x, local 8 = right_x, local 9 = top_y, local 10 = full_h
+    a_gsp.findproperty(MN_SAFE_AREA).getproperty(MN_SAFE_AREA).getproperty(MN_WIDTH)
+    a_gsp.convert_d().pushdbl_val(1200.0).iflt("gsp_done")
+    a_gsp.pushdbl_val(0.0).setlocal(7)
+    a_gsp.pushdbl_val(1440.0).setlocal(8)
+    a_gsp.getlocal(4).getproperty(MN_Y).convert_d().pushdbl_val(400.0).subtract().setlocal(9)
+    a_gsp.getlocal(4).getproperty(MN_HEIGHT).convert_d().pushdbl_val(800.0).add().setlocal(10)
+
+    def emit_gsp_quad(x_emit, w_val: float, a_left: float, a_right: float) -> None:
+        a_gsp.findpropstrict(MN_QUAD).pushdbl_val(w_val).getlocal(10).pushint_val(fade_rgb)
+        a_gsp.constructprop(MN_QUAD, 3).coerce(MN_QUAD).setlocal(6)
+        a_gsp.getlocal(6); x_emit(a_gsp); a_gsp.initproperty(MN_X)
+        a_gsp.getlocal(6).getlocal(9).initproperty(MN_Y)
+        a_gsp.getlocal(6).pushfalse().initproperty(MN_TOUCHABLE)
+        if a_left != 1.0 or a_right != 1.0:
+            a_gsp.getlocal(6).pushbyte(0).pushdbl_val(a_left).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+            a_gsp.getlocal(6).pushbyte(1).pushdbl_val(a_right).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+            a_gsp.getlocal(6).pushbyte(2).pushdbl_val(a_left).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+            a_gsp.getlocal(6).pushbyte(3).pushdbl_val(a_right).callpropvoid(MN_SET_VERTEX_ALPHA, 2)
+        a_gsp.getlocal(1).getlocal(6).callpropvoid(MN_ADD_CHILD, 1)
+
+    # Left solid mask [left - mask_pad .. left + 2]
+    emit_gsp_quad(lambda a: a.getlocal(7).pushdbl_val(mask_pad).subtract(), mask_pad + 2.0, 1.0, 1.0)
+    # Left gradient fade [left .. left + fade_w] (1 -> 0)
+    emit_gsp_quad(lambda a: a.getlocal(7), fade_w, 1.0, 0.0)
+    # Right gradient fade [right - fade_w .. right] (0 -> 1)
+    emit_gsp_quad(lambda a: a.getlocal(8).pushdbl_val(fade_w).subtract(), fade_w, 0.0, 1.0)
+    # Right solid mask [right - 2 .. right + mask_pad]
+    emit_gsp_quad(lambda a: a.getlocal(8).pushdbl_val(2.0).subtract(), mask_pad + 2.0, 1.0, 1.0)
+    a_gsp.label("gsp_done")
+    rec_gsp["code"] = splice_and_relocate(rec_gsp["code"], pos_gsp_act + len(pat_gsp_act), 0, a_gsp.build())
+    parse_instructions(rec_gsp["code"])
+    rec_gsp["lc"] = max(rec_gsp["lc"], 11)
+    rec_gsp["ms"] = max(rec_gsp["ms"], 8)
+
     new_abc = ctx.rebuild()
     new_tag_body = abc_prefix + new_abc
     new_tag_hdr = struct.pack("<HI", (82 << 6) | 0x3F, len(new_tag_body))
