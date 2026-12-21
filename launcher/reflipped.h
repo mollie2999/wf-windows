@@ -26,8 +26,6 @@ int reflipped_show_dialog(
     HFONT font_bold,
     HFONT font_small,
     HFONT font_title,
-    HBRUSH br_bg,
-    HBRUSH br_card,
     char *out_new_server_utf8,
     size_t out_new_server_cap,
     char *out_new_cdn_utf8,

@@ -1282,3 +1282,57 @@ int dark_ui_build(int portable_cdn, dark_ui_progress_t progress, void *userdata,
     if (progress) progress(100, userdata);
     return 1;
 }
+
+int dark_ui_read_sprites(ui_sprite_want_t want, ui_sprite_got_t got, void *userdata) {
+    static const char *const sheet = "scene/general/sprite_sheet";
+    source_t s;
+    wchar_t zip[PATH_CAP];
+    char path[96], rel[96];
+    uint8_t *png = NULL, *raw = NULL, *file = NULL;
+    size_t len = 0;
+    int dark = 0, count = 0;
+    arena_t ar = {0};
+    image_t im = {0};
+    memset(&s, 0, sizeof(s));
+    swprintf(zip, PATH_CAP, L"%ls\\bundle.zip", g_dir);
+    if (!zm_open(&s.bundle, zip)) return 0;
+    snprintf(path, sizeof(path), "%s.png", sheet);
+    if (asset_rel(&s, "bundle", path, rel, sizeof(rel))) png = load(&s, rel, &len, &dark);
+    int ok = png && png_decode(png, len, &im);
+    snprintf(path, sizeof(path), "%s.atlas.amf3.deflate", sheet);
+    val_t *atlas = ok && asset_rel(&s, "bundle", path, rel, sizeof(rel)) ? load_amf(&s, rel, &ar, &raw, &file, &len, &dark) : NULL;
+    for (member_t *m = atlas && atlas->t == 9 ? atlas->first : NULL; m; m = m->next) {
+        val_t *vn = get(m->v, "n"), *rot = get(m->v, "r");
+        char name[256];
+        int x, y, w, h, fx = 0, fy = 0;
+        if (!vn || vn->t != 6 || vn->s.len >= sizeof(name) || !num(get(m->v, "x"), &x) ||
+            !num(get(m->v, "y"), &y) || !num(get(m->v, "w"), &w) || !num(get(m->v, "h"), &h) || x < 0 || y < 0 ||
+            w <= 0 || h <= 0 || x > im.w || y > im.h || w > im.w - x || h > im.h - y) continue;
+        memcpy(name, vn->s.p, vn->s.len);
+        name[vn->s.len] = 0;
+        const char *nm = strncmp(name, "scene/general/", 14) == 0 ? strip_sheet_prefix(name) : name;
+        if (!want(nm)) continue;
+        num(get(m->v, "fx"), &fx);
+        num(get(m->v, "fy"), &fy);
+        const uint8_t *px = im.px + ((size_t)y * (size_t)im.w + (size_t)x) * 4;
+        if (rot && rot->t == 3) { /* stored turned clockwise by 90 degrees */
+            uint32_t *up = (uint32_t *)malloc((size_t)w * (size_t)h * 4);
+            if (!up) continue;
+            for (int v = 0; v < w; v++) {
+                for (int u = 0; u < h; u++) memcpy(&up[v * h + u], px + ((size_t)u * (size_t)im.w + (size_t)(w - 1 - v)) * 4, 4);
+            }
+            got(nm, h, w, -fx, -fy, (const uint8_t *)up, h * 4, userdata);
+            free(up);
+        } else {
+            got(nm, w, h, -fx, -fy, px, im.w * 4, userdata);
+        }
+        count++;
+    }
+    ar_free(&ar);
+    free(raw);
+    free(file);
+    free(png);
+    free(im.px);
+    source_close(&s);
+    return count;
+}

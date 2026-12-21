@@ -1028,8 +1028,6 @@ typedef struct {
     HFONT font_bold;
     HFONT font_small;
     HFONT font_title;
-    HBRUSH br_bg;
-    HBRUSH br_card;
 } rf_dlg_state_t;
 
 static rf_dlg_state_t *g_rf = NULL;
@@ -1218,9 +1216,9 @@ static void rf_start_action(int action) {
 
     g_rf->busy = 1;
     rf_update_controls();
-    if (action == RF_ACTION_SYNC) rf_set_status(L"Connecting and syncing account...", WF_CLR_ACCENT);
-    else if (action == RF_ACTION_SAVE) rf_set_status(L"Signing in and downloading save file...", WF_CLR_ACCENT);
-    else rf_set_status(L"Signing out and restoring local guest ID...", WF_CLR_ACCENT);
+    if (action == RF_ACTION_SYNC) rf_set_status(L"Connecting and syncing account...", WF_CLR_AMBER);
+    else if (action == RF_ACTION_SAVE) rf_set_status(L"Signing in and downloading save file...", WF_CLR_AMBER);
+    else rf_set_status(L"Signing out and restoring local guest ID...", WF_CLR_AMBER);
 
     HANDLE hThread = CreateThread(NULL, 0, rf_worker_proc, job, 0, NULL);
     if (hThread) {
@@ -1290,7 +1288,7 @@ static LRESULT CALLBACK rf_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HGDIOBJ of = SelectObject(hdc, g_rf->font_title);
             SetTextColor(hdc, WF_CLR_TEXT);
             RECT tr = { pad, wf_sc(14, d), pad + cw, wf_sc(38, d) };
-            DrawTextW(hdc, L"Reflipped Account & Save", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, L"Reflipped Account & Save", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
             SelectObject(hdc, g_rf->font_small);
             SetTextColor(hdc, WF_CLR_MUTED);
@@ -1299,10 +1297,10 @@ static LRESULT CALLBACK rf_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                       -1, &sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             wf_draw_card(hdc, pad, wf_sc(64, d), cw, wf_sc(256, d), d);
-            wf_draw_input_box(hdc, g_rf->hServer, hwnd, d, WF_CLR_INPUT_BDR);
-            wf_draw_input_box(hdc, g_rf->hUser, hwnd, d, WF_CLR_INPUT_BDR);
-            wf_draw_input_box(hdc, g_rf->hPass, hwnd, d, WF_CLR_INPUT_BDR);
-            wf_draw_input_box(hdc, g_rf->hTotp, hwnd, d, WF_CLR_INPUT_BDR);
+            wf_draw_input_box(hdc, g_rf->hServer, hwnd, d);
+            wf_draw_input_box(hdc, g_rf->hUser, hwnd, d);
+            wf_draw_input_box(hdc, g_rf->hPass, hwnd, d);
+            wf_draw_input_box(hdc, g_rf->hTotp, hwnd, d);
 
             SelectObject(hdc, of);
             EndPaint(hwnd, &ps);
@@ -1311,14 +1309,16 @@ static LRESULT CALLBACK rf_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CTLCOLORSTATIC: {
             HDC hdc = (HDC)wp;
             HWND ctrl = (HWND)lp;
-            SetBkMode(hdc, TRANSPARENT);
-            if (g_rf && ctrl == g_rf->hStatus) {
-                COLORREF clr = (COLORREF)(INT_PTR)GetPropW(ctrl, L"wf_clr");
-                SetTextColor(hdc, clr ? clr : WF_CLR_MUTED);
-                return (LRESULT)g_rf->br_card;
-            }
-            SetTextColor(hdc, WF_CLR_MUTED);
-            return (LRESULT)(g_rf ? g_rf->br_card : GetStockObject(WHITE_BRUSH));
+            COLORREF clr = g_rf && ctrl == g_rf->hStatus ? (COLORREF)(INT_PTR)GetPropW(ctrl, L"wf_clr") : 0;
+            SetBkColor(hdc, WF_CLR_CARD);
+            SetTextColor(hdc, clr ? clr : IsWindowEnabled(ctrl) ? WF_CLR_MUTED : WF_CLR_FAINT);
+            return (LRESULT)wf_dc_brush(hdc, WF_CLR_CARD);
+        }
+        case WM_CTLCOLOREDIT: {
+            HDC hdc = (HDC)wp;
+            SetBkColor(hdc, WF_CLR_FIELD);
+            SetTextColor(hdc, WF_CLR_TEXT);
+            return (LRESULT)wf_dc_brush(hdc, WF_CLR_FIELD);
         }
         case WM_DRAWITEM: {
             const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
@@ -1431,8 +1431,6 @@ int reflipped_show_dialog(
     HFONT font_bold,
     HFONT font_small,
     HFONT font_title,
-    HBRUSH br_bg,
-    HBRUSH br_card,
     char *out_new_server_utf8,
     size_t out_new_server_cap,
     char *out_new_cdn_utf8,
@@ -1461,8 +1459,6 @@ int reflipped_show_dialog(
     st.font_bold = font_bold;
     st.font_small = font_small;
     st.font_title = font_title;
-    st.br_bg = br_bg;
-    st.br_card = br_card;
     if (ini_path) strncpy(st.ini_path, ini_path, sizeof(st.ini_path) - 1);
     normalize_server_url(server_url_utf8, st.orig_server_url, sizeof(st.orig_server_url));
     g_rf = &st;
@@ -1524,20 +1520,20 @@ int reflipped_show_dialog(
     /* Action buttons inside card */
     int btn_w = (iw - wf_sc(10, dpi)) / 2;
     st.hSync = rf_add(st.hDlg, font_bold, L"BUTTON", L"Sign In & Sync Account", BS_OWNERDRAW | WS_TABSTOP,
-                      lx, wf_sc(276, dpi), btn_w, wf_sc(30, dpi), ID_RF_SYNC);
+                      lx, wf_sc(268, dpi), btn_w, wf_sc(42, dpi), ID_RF_SYNC);
     wf_attach_hover(st.hSync, WF_BTN_PRIMARY);
 
     st.hSave = rf_add(st.hDlg, font, L"BUTTON", L"Download Save (.json)", BS_OWNERDRAW | WS_TABSTOP,
-                      lx + btn_w + wf_sc(10, dpi), wf_sc(276, dpi), btn_w, wf_sc(30, dpi), ID_RF_DL_SAVE);
+                      lx + btn_w + wf_sc(10, dpi), wf_sc(268, dpi), btn_w, wf_sc(42, dpi), ID_RF_DL_SAVE);
     wf_attach_hover(st.hSave, WF_BTN_SOFT_ACCENT);
 
     /* Bottom row */
     st.hSignOut = rf_add(st.hDlg, font_small, L"BUTTON", L"Sign Out", BS_OWNERDRAW | WS_TABSTOP,
-                         pad, wf_sc(332, dpi), wf_sc(90, dpi), wf_sc(30, dpi), ID_RF_SIGNOUT);
+                         pad, wf_sc(328, dpi), wf_sc(100, dpi), wf_sc(40, dpi), ID_RF_SIGNOUT);
     wf_attach_hover(st.hSignOut, WF_BTN_SECONDARY);
 
     st.hClose = rf_add(st.hDlg, font, L"BUTTON", L"Close", BS_OWNERDRAW | WS_TABSTOP,
-                       dw - pad - wf_sc(82, dpi), wf_sc(332, dpi), wf_sc(82, dpi), wf_sc(30, dpi), ID_RF_CLOSE);
+                       dw - pad - wf_sc(100, dpi), wf_sc(328, dpi), wf_sc(100, dpi), wf_sc(40, dpi), ID_RF_CLOSE);
     wf_attach_hover(st.hClose, WF_BTN_SECONDARY);
 
     /* Default Server URL: prefer current server unless it's empty or dns.worldfp.com */
@@ -1563,6 +1559,7 @@ int reflipped_show_dialog(
     rf_set_status(init_status, signed_in ? WF_CLR_GREEN : WF_CLR_MUTED);
     rf_update_controls();
 
+    wf_dark_titlebar(st.hDlg);
     if (parent) EnableWindow(parent, FALSE);
     ShowWindow(st.hDlg, SW_SHOW);
     UpdateWindow(st.hDlg);

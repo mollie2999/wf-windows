@@ -30,7 +30,6 @@
 #define ID_NAV_BASE     100
 #define ID_LAUNCH       110
 #define ID_QUIT         111
-#define ID_FOOTER_INFO  112
 
 /* Play page */
 #define ID_PLAY_GO_DISPLAY 120
@@ -45,6 +44,9 @@
 #define ID_MODE_BORDERLESS 131
 #define ID_MODE_FULLSCREEN 132
 #define ID_PRESET          133
+#define ID_PRESET_PREV     138
+#define ID_PRESET_NEXT     139
+#define ID_PRESET_MENU     1000 /* + preset index */
 #define ID_WIDTH           134
 #define ID_HEIGHT          135
 #define ID_FIT             136
@@ -99,29 +101,32 @@ static char g_xml_path[MAX_PATH + 64];
 
 /* App state / handles */
 static int g_dpi = 96;
-static int g_win_w = 674;
-static int g_win_h = 440;
-static int g_sidebar_w = 180;
-static int g_footer_h = 60;
+/* Portrait like the game: header, page, launch button, tab bar. Units at 96 dpi. */
+#define WIN_W     480
+#define WIN_H     700
+#define PAGE_H    562
+#define FOOTER_Y  614 /* the bar starts NAV_AIR below; hopping icons use the room */
+#define NAV_AIR   20
+#define QUIT_W    88
+static int g_win_w = WIN_W;
+static int g_win_h = WIN_H;
 static int g_active_tab = TAB_PLAY;
 static int g_updating = 0;
 
 static HICON g_app_icon = NULL;
-static HBRUSH g_br_bg = NULL;
-static HBRUSH g_br_card = NULL;
-static HBRUSH g_br_footer = NULL;
 
 static HFONT g_font = NULL;
 static HFONT g_font_bold = NULL;
 static HFONT g_font_small = NULL;
 static HFONT g_font_small_bold = NULL;
 static HFONT g_font_title = NULL;
-static HFONT g_font_brand = NULL;
 
 static HWND g_hMain = NULL;
 static HWND g_hNav[NUM_TABS];
 static HWND g_hPages[NUM_TABS];
-static HWND g_hFooterInfo = NULL;
+static wchar_t g_header_info[160];
+static int g_icon_frame = WF_ICON_LAST; /* of the selected tab */
+static DWORD g_icon_start = 0;
 static HWND g_hLaunch = NULL;
 static HWND g_hQuit = NULL;
 
@@ -129,6 +134,7 @@ static HWND g_hQuit = NULL;
 static HWND g_hKb = NULL;
 static HWND g_hHud = NULL;
 static HWND g_hDarkMode = NULL;
+static wchar_t g_dark_note[64];
 static HWND g_hModeWin = NULL;
 static HWND g_hModeBdr = NULL;
 static HWND g_hModeFs = NULL;
@@ -150,6 +156,8 @@ static int g_dark_failed = 0;
 #define WM_DARK_PROGRESS (WM_APP + 60) /* wParam: percent */
 #define WM_DARK_DONE     (WM_APP + 61) /* wParam: success */
 static int g_mod_enabled_count = 0;
+
+static int S(int v) { return wf_sc(v, g_dpi); }
 
 static int gcd_int(int a, int b) {
     if (a < 0) a = -a;
@@ -342,15 +350,20 @@ static int setup_portable_cdn(void) {
     return 1;
 }
 
+static void apply_theme(void) {
+    wf_set_dark(g_cur_dark_mode);
+    if (!g_hMain) return;
+    wf_dark_titlebar(g_hMain);
+    if (g_hPages[TAB_MODS]) mods_panel_theme(g_hPages[TAB_MODS]);
+    RedrawWindow(g_hMain, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
 static void update_dark_mode_button(void) {
-    if (g_hDarkMode) {
-        wchar_t label[32];
-        if (g_dark_percent >= 0) swprintf(label, 32, L"Building %d%%", g_dark_percent);
-        else swprintf(label, 32, L"Dark mode: %ls", g_cur_dark_mode ? L"On" : L"Off");
-        SetWindowTextW(g_hDarkMode, label);
-        SetPropW(g_hDarkMode, L"wf_bst", (HANDLE)(INT_PTR)(g_cur_dark_mode ? WF_BTN_SOFT_ACCENT : WF_BTN_SECONDARY));
-        InvalidateRect(g_hDarkMode, NULL, TRUE);
-    }
+    if (!g_hDarkMode) return;
+    if (g_dark_percent >= 0) swprintf(g_dark_note, 64, L"Building from your game files... %d%%", g_dark_percent);
+    else wcscpy(g_dark_note, L"Dark menus in the game and here");
+    SendMessageW(g_hDarkMode, BM_SETCHECK, g_cur_dark_mode || g_dark_percent >= 0 ? BST_CHECKED : BST_UNCHECKED, 0);
+    InvalidateRect(g_hPages[TAB_PLAY], NULL, FALSE);
 }
 
 static void set_dark_mode(int on) {
@@ -358,6 +371,7 @@ static void set_dark_mode(int on) {
     ini_set("starpoint", "dark_mode", on ? "1" : "0");
     mods_set_enabled_by_name(DARK_UI_ZIP, on);
     update_dark_mode_button();
+    apply_theme();
 }
 
 static wchar_t g_dark_err[256];
@@ -488,13 +502,15 @@ static const wchar_t *mode_label(int mode) {
     return L"Windowed";
 }
 
-static void select_matching_preset(int w, int h) {
-    if (!g_hPreset) return;
-    int match = NUM_PRESETS - 1;
+static int find_preset(int w, int h) {
     for (int i = 0; i < NUM_PRESETS - 1; i++) {
-        if (g_presets[i].w == w && g_presets[i].h == h) { match = i; break; }
+        if (g_presets[i].w == w && g_presets[i].h == h) return i;
     }
-    SendMessageW(g_hPreset, CB_SETCURSEL, (WPARAM)match, 0);
+    return NUM_PRESETS - 1;
+}
+
+static void select_matching_preset(int w, int h) {
+    if (g_hPreset) SetWindowTextW(g_hPreset, g_presets[find_preset(w, h)].label);
 }
 
 static void sync_summaries(void) {
@@ -507,20 +523,10 @@ static void sync_summaries(void) {
     mods_get_counts(&g_mod_enabled_count, NULL);
     mods_get_summary(portable_cdn, mod_short, 48, NULL, 0);
 
-    if (g_hFooterInfo) {
-        wchar_t info[160];
-        swprintf(info, 160, L"%d \u00D7 %d  \u00B7  %ls  \u00B7  %ls",
-                 g_cur_w, g_cur_h, mode_label(g_cur_mode), mod_short);
-        SetWindowTextW(g_hFooterInfo, info);
-    }
+    swprintf(g_header_info, 160, L"%d \u00D7 %d  \u00B7  %ls  \u00B7  %ls", g_cur_w, g_cur_h, mode_label(g_cur_mode), mod_short);
+    if (g_hPages[g_active_tab]) InvalidateRect(g_hPages[g_active_tab], NULL, FALSE);
     if (g_hNav[TAB_MODS]) {
         InvalidateRect(g_hNav[TAB_MODS], NULL, FALSE);
-    }
-    if (g_hPages[TAB_PLAY] && IsWindowVisible(g_hPages[TAB_PLAY])) {
-        InvalidateRect(g_hPages[TAB_PLAY], NULL, FALSE);
-    }
-    if (g_hPages[TAB_DISPLAY] && IsWindowVisible(g_hPages[TAB_DISPLAY])) {
-        InvalidateRect(g_hPages[TAB_DISPLAY], NULL, FALSE);
     }
 }
 
@@ -555,13 +561,48 @@ static void fit_to_screen(void) {
     set_wh_edits(w, h);
 }
 
+static void apply_preset(int i) {
+    if (i < 0 || i >= NUM_PRESETS - 1) return;
+    if (g_presets[i].w > g_presets[i].h) set_current_mode(2);
+    else if (get_current_mode() == 2) set_current_mode(0);
+    set_wh_edits(g_presets[i].w, g_presets[i].h);
+}
+
+/* Arrows walk through the presets; from a custom size they start at the nearest end. */
+static void step_preset(int dir) {
+    int n = NUM_PRESETS - 1, i = find_preset(g_cur_w, g_cur_h);
+    if (i == n) i = dir > 0 ? -1 : n;
+    apply_preset((i + dir + n) % n);
+}
+
+static void show_preset_menu(void) {
+    HMENU m = CreatePopupMenu();
+    RECT rc;
+    int cur = find_preset(g_cur_w, g_cur_h);
+    for (int i = 0; i < NUM_PRESETS - 1; i++) {
+        AppendMenuW(m, MF_STRING | (i == cur ? MF_CHECKED : 0), (UINT_PTR)(ID_PRESET_MENU + i), g_presets[i].label);
+    }
+    GetWindowRect(g_hPreset, &rc);
+    int id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, rc.left, rc.bottom, 0, g_hMain, NULL);
+    DestroyMenu(m);
+    if (id) apply_preset(id - ID_PRESET_MENU);
+}
+
 static void switch_tab(int tab) {
     if (tab < 0 || tab >= NUM_TABS) return;
+    BOOL animate = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
+    if (animate && tab != g_active_tab) {
+        g_icon_frame = WF_ICON_FIRST;
+        g_icon_start = GetTickCount();
+        SetTimer(g_hMain, 1, 30, NULL);
+    }
     g_active_tab = tab;
     for (int i = 0; i < NUM_TABS; i++) {
         if (g_hPages[i]) ShowWindow(g_hPages[i], (i == tab) ? SW_SHOW : SW_HIDE);
         if (g_hNav[i]) InvalidateRect(g_hNav[i], NULL, FALSE);
     }
+    InvalidateRect(g_hMain, NULL, FALSE);
     if (tab == TAB_MODS && g_hPages[TAB_MODS]) {
         mods_panel_refresh(g_hPages[TAB_MODS]);
     }
@@ -611,7 +652,7 @@ static HWND add_ctrl(HWND parent, HFONT font, const wchar_t *cls, const wchar_t 
     return c;
 }
 
-/* Simple geometric GDI nav icons (reliable across Windows and Wine) */
+/* Plain icons for when the game art cannot be read */
 static void draw_nav_icon(HDC hdc, int tab, int cx, int cy, COLORREF clr, int dpi) {
     HPEN pen = CreatePen(PS_SOLID, wf_sc(1, dpi) < 1 ? 1 : wf_sc(1, dpi), clr);
     HBRUSH br = CreateSolidBrush(clr);
@@ -653,227 +694,190 @@ static void draw_nav_icon(HDC hdc, int tab, int cx, int cy, COLORREF clr, int dp
 }
 
 static void draw_nav_item(const DRAWITEMSTRUCT *dis, int tab) {
-    HDC hdc = dis->hDC;
+    wf_buffer_t b;
     RECT rc = dis->rcItem;
-    int active = (tab == g_active_tab);
+    HDC hdc = wf_buffer_begin(&b, dis->hDC, &rc);
+    int active = (tab == g_active_tab), w = rc.right;
     int hovered = (GetPropW(dis->hwndItem, L"wf_hov") != NULL);
+    int focused = (dis->itemState & (ODS_FOCUS | ODS_NOFOCUSRECT)) == ODS_FOCUS;
+    COLORREF txt = active ? WF_CLR_ON_ACCENT : hovered || focused ? WF_CLR_AMBER : WF_CLR_TEXT;
 
-    HBRUSH bgbr = CreateSolidBrush(WF_CLR_SIDEBAR);
-    FillRect(hdc, &rc, bgbr);
-    DeleteObject(bgbr);
-
+    /* The bar itself: one panel behind all four tabs */
+    wf_fill_rect(hdc, 0, 0, w, rc.bottom, WF_CLR_BG);
+    RECT bar = { -tab * w, S(NAV_AIR), (NUM_TABS - tab) * w, rc.bottom + wf_sc(40, g_dpi) };
+    if (!wf_sprite_box(hdc, WF_SPR_FOOTER, &bar, WF_CLR_CARD, g_dpi)) wf_fill_round_rect(hdc, &bar, wf_sc(40, g_dpi), WF_CLR_CARD, WF_CLR_BORDER);
     if (active) {
-        wf_fill_round_rect(hdc, &rc, wf_sc(6, g_dpi), WF_CLR_ACCENT_SOFT, WF_CLR_ACCENT_SOFT);
-        wf_fill_rect(hdc, rc.left, rc.top + wf_sc(8, g_dpi), wf_sc(3, g_dpi),
-                     (rc.bottom - rc.top) - wf_sc(16, g_dpi), WF_CLR_ACCENT);
-    } else if (hovered) {
-        wf_fill_round_rect(hdc, &rc, wf_sc(6, g_dpi), WF_CLR_NAV_HOV, WF_CLR_NAV_HOV);
+        RECT on = { 0, S(NAV_AIR), w, rc.bottom };
+        int spr = tab == NUM_TABS - 1 ? WF_SPR_TAB_RIGHT : WF_SPR_TAB_CENTER;
+        if (tab == 0) { /* the sheet's left tab is cut for another bar: round it like the bar */
+            RECT wide = { 0, on.top, w * 2, rc.bottom + wf_sc(40, g_dpi) };
+            if (!wf_sprite_box(hdc, WF_SPR_FOOTER, &wide, WF_CLR_ACCENT, g_dpi)) wf_fill_round_rect(hdc, &wide, wf_sc(40, g_dpi), WF_CLR_ACCENT, WF_CLR_ACCENT);
+        } else if (!wf_sprite_box(hdc, spr, &on, WF_TINT_NONE, g_dpi)) {
+            wf_fill_rect(hdc, 0, on.top, w, rc.bottom, WF_CLR_ACCENT);
+        }
+    } else if (tab > 0 && tab != g_active_tab + 1) {
+        wf_fill_rect(hdc, 0, S(NAV_AIR + 10), 1, rc.bottom - S(NAV_AIR + 20), WF_CLR_BORDER);
     }
 
-    COLORREF txt_clr = active ? WF_CLR_ACCENT_HOV : WF_CLR_TEXT;
-    COLORREF ico_clr = active ? WF_CLR_ACCENT : WF_CLR_MUTED;
-    int cy = (rc.top + rc.bottom) / 2;
-    draw_nav_icon(hdc, tab, rc.left + wf_sc(20, g_dpi), cy, ico_clr, g_dpi);
+    int frame = active ? g_icon_frame : WF_ICON_FIRST;
+    if (!wf_footer_icon(hdc, tab, frame, w / 2, S(NAV_AIR + 40), g_dpi)) draw_nav_icon(hdc, tab, w / 2, S(NAV_AIR + 26), txt, g_dpi);
+    wf_text(hdc, g_font_small, txt, g_tab_names[tab], 0, S(NAV_AIR + 42), w, wf_sc(18, g_dpi), DT_CENTER);
 
-    HGDIOBJ of = SelectObject(hdc, active ? g_font_bold : g_font);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, txt_clr);
-    RECT tr = rc;
-    tr.left += wf_sc(38, g_dpi);
-    tr.right -= wf_sc(34, g_dpi);
-    DrawTextW(hdc, g_tab_names[tab], -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    /* Subtle active mod count badge */
+    /* Number of enabled mods */
     if (tab == TAB_MODS && g_mod_enabled_count > 0) {
         wchar_t num[16];
         swprintf(num, 16, L"%d", g_mod_enabled_count);
-        RECT br = { rc.right - wf_sc(30, g_dpi), cy - wf_sc(9, g_dpi),
-                    rc.right - wf_sc(8, g_dpi), cy + wf_sc(9, g_dpi) };
-        wf_fill_round_rect(hdc, &br, wf_sc(9, g_dpi),
-                           active ? WF_CLR_ACCENT : WF_CLR_BORDER,
-                           active ? WF_CLR_ACCENT : WF_CLR_BORDER);
-        SelectObject(hdc, g_font_small_bold);
-        SetTextColor(hdc, active ? RGB(255, 255, 255) : WF_CLR_TEXT);
-        DrawTextW(hdc, num, -1, &br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        int bw = wf_sc(g_mod_enabled_count > 9 ? 24 : 18, g_dpi), bh = wf_sc(18, g_dpi), bx = w / 2 + S(20);
+        RECT br = { bx, S(NAV_AIR + 5), bx + bw, S(NAV_AIR + 5) + bh };
+        wf_fill_round_rect(hdc, &br, bh, RGB(0xEA, 0x35, 0x4C), RGB(0xEA, 0x35, 0x4C));
+        wf_text(hdc, g_font_small_bold, WF_CLR_ON_ACCENT, num, br.left, br.top, bw, bh, DT_CENTER);
     }
-    SelectObject(hdc, of);
+    wf_buffer_end(&b);
 }
 
-static void draw_keycap_row(HDC hdc, int x, int y, const wchar_t *key, const wchar_t *desc, int *out_end_x) {
-    HGDIOBJ of = SelectObject(hdc, g_font_small_bold);
+static void draw_quit_item(const DRAWITEMSTRUCT *dis) {
+    wf_buffer_t b;
+    RECT rc = dis->rcItem;
+    HDC hdc = wf_buffer_begin(&b, dis->hDC, &rc);
+    int hot = GetPropW(dis->hwndItem, L"wf_hov") != NULL || (dis->itemState & (ODS_FOCUS | ODS_NOFOCUSRECT)) == ODS_FOCUS;
+    COLORREF txt = hot ? WF_CLR_AMBER : WF_CLR_TEXT;
+    wf_fill_rect(hdc, 0, 0, rc.right, rc.bottom, WF_CLR_BG);
+    RECT box = { -S(1), S(NAV_AIR), rc.right - wf_sc(4, g_dpi), rc.bottom + wf_sc(40, g_dpi) };
+    if (!wf_sprite_box(hdc, WF_SPR_FOOTER, &box, WF_CLR_CARD, g_dpi)) wf_fill_round_rect(hdc, &box, wf_sc(40, g_dpi), WF_CLR_CARD, WF_CLR_BORDER);
+    int w = box.right, h = wf_sc(20, g_dpi), iw = MulDiv(h, 40, 45);
+    if (!wf_sprite_fit(hdc, WF_SPR_CLOSE, (w - iw) / 2, S(NAV_AIR + 16), h, WF_TINT_INK(txt), 0)) {
+        wf_text(hdc, g_font_title, txt, L"\u00D7", 0, S(NAV_AIR + 12), w, wf_sc(28, g_dpi), DT_CENTER);
+    }
+    wf_text(hdc, g_font_small, txt, L"Quit", 0, S(NAV_AIR + 42), w, wf_sc(18, g_dpi), DT_CENTER);
+    wf_buffer_end(&b);
+}
+
+void launcher_paint_header(HDC hdc, int w) {
+    RECT bar = { wf_sc(8, g_dpi), -wf_sc(40, g_dpi), w - wf_sc(8, g_dpi), wf_sc(38, g_dpi) };
+    if (!wf_sprite_box(hdc, WF_SPR_HEADER, &bar, WF_CLR_CARD, g_dpi)) wf_fill_round_rect(hdc, &bar, wf_sc(40, g_dpi), WF_CLR_CARD, WF_CLR_BORDER);
+    int x = wf_sc(24, g_dpi), isz = wf_sc(22, g_dpi), h = wf_sc(36, g_dpi);
+    if (g_app_icon) {
+        DrawIconEx(hdc, x, wf_sc(7, g_dpi), g_app_icon, isz, isz, 0, NULL, DI_NORMAL);
+        x += isz + wf_sc(8, g_dpi);
+    }
+    wf_text(hdc, g_font_bold, WF_CLR_TEXT, L"World Flipper", x, 0, wf_sc(120, g_dpi), h, DT_LEFT);
+    x += wf_sc(110, g_dpi);
+    wf_text(hdc, g_font_small, WF_CLR_MUTED, g_header_info, x, 0, w - wf_sc(26, g_dpi) - x, h, DT_RIGHT | DT_END_ELLIPSIS);
+}
+
+/* Shared page layout, in 96 dpi units */
+#define PAD      24
+#define CARD_W   (WIN_W - PAD * 2)
+#define INNER_X  (PAD + 18)
+#define INNER_W  (CARD_W - 36)
+#define TITLE_Y  50
+#define SWITCH_W 69
+#define SWITCH_H 30
+
+static void card(HDC hdc, int y, int h, const wchar_t *section) {
+    wf_draw_card(hdc, S(PAD), S(y), S(CARD_W), S(h), g_dpi);
+    if (section) wf_draw_section(hdc, g_font_small_bold, section, S(INNER_X), S(y + 12), g_dpi);
+}
+
+static void text(HDC hdc, HFONT font, COLORREF clr, const wchar_t *t, int x, int y, int w, int h, UINT flags) {
+    wf_text(hdc, font, clr, t, S(x), S(y), S(w), S(h), flags | (flags & DT_WORDBREAK ? 0 : DT_END_ELLIPSIS));
+}
+
+/* Name and explanation to the left of a switch */
+static void option_row(HDC hdc, int y, const wchar_t *name, const wchar_t *note) {
+    text(hdc, g_font, WF_CLR_TEXT, name, INNER_X, y, INNER_W - SWITCH_W - 8, 20, DT_LEFT);
+    text(hdc, g_font_small, WF_CLR_MUTED, note, INNER_X, y + 19, INNER_W - SWITCH_W - 8, 17, DT_LEFT);
+}
+
+static void draw_keycap_row(HDC hdc, int x, int y, const wchar_t *key, const wchar_t *desc) {
     SIZE ks = {0};
+    HGDIOBJ of = SelectObject(hdc, g_font_small_bold);
     GetTextExtentPoint32W(hdc, key, (int)wcslen(key), &ks);
-    int kw = ks.cx + wf_sc(12, g_dpi);
-    int kh = wf_sc(20, g_dpi);
-    RECT kr = { x, y, x + kw, y + kh };
-    wf_fill_round_rect(hdc, &kr, wf_sc(4, g_dpi), WF_CLR_KEY_BG, WF_CLR_BORDER);
-    SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    DrawTextW(hdc, key, -1, &kr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-    int tx = x + kw + wf_sc(7, g_dpi);
-    SelectObject(hdc, g_font_small);
-    SIZE ds = {0};
-    GetTextExtentPoint32W(hdc, desc, (int)wcslen(desc), &ds);
-    SetTextColor(hdc, WF_CLR_MUTED);
-    RECT dr = { tx, y, tx + ds.cx + 2, y + kh };
-    DrawTextW(hdc, desc, -1, &dr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
     SelectObject(hdc, of);
-    if (out_end_x) *out_end_x = tx + ds.cx;
+    int kw = ks.cx + S(14), kh = S(22);
+    RECT kr = { S(x), S(y), S(x) + kw, S(y) + kh };
+    if (!wf_sprite_box(hdc, WF_SPR_INPUT, &kr, WF_CLR_BUTTON, g_dpi)) wf_fill_round_rect(hdc, &kr, S(5), WF_CLR_BUTTON, WF_CLR_BORDER);
+    wf_text(hdc, g_font_small_bold, WF_CLR_TEXT, key, kr.left, kr.top, kw, kh, DT_CENTER);
+    wf_text(hdc, g_font_small, WF_CLR_MUTED, desc, kr.right + S(7), kr.top, S(160), kh, DT_LEFT);
 }
 
-static void paint_play_page(HWND hwnd, HDC hdc) {
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    wf_fill_rect(hdc, 0, 0, rc.right, rc.bottom, WF_CLR_BG);
+#define PLAY_SETUP_Y  200
+#define PLAY_OPT_Y    322
+#define PLAY_KEYS_Y   472
+static void paint_play_page(HDC hdc) {
+    /* Tavern from the event menu, at a whole multiple of its pixels */
+    int k = max((g_dpi + 24) / 48, 1), art_w = 240 * k, art_h = 93 * k;
+    while (art_w < g_win_w) { k++; art_w = 240 * k; art_h = 93 * k; }
+    int saved = SaveDC(hdc);
+    IntersectClipRect(hdc, 0, 0, g_win_w, S(172));
+    wf_fill_rect(hdc, 0, 0, g_win_w, S(172), WF_CLR_STRIP);
+    wf_sprite_fit(hdc, WF_SPR_HERO, (g_win_w - art_w) / 2, S(172) - art_h, art_h, WF_TINT_NONE, 0);
+    RestoreDC(hdc, saved);
+    wf_draw_title(hdc, g_font_title, L"Play", 0, S(148), g_win_w, g_dpi);
 
-    int pad = wf_sc(24, g_dpi);
-    int cw = rc.right - pad * 2;
-    SetBkMode(hdc, TRANSPARENT);
-
-    /* Header */
-    HGDIOBJ of = SelectObject(hdc, g_font_title);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT hdr = { pad, wf_sc(18, g_dpi), pad + cw, wf_sc(44, g_dpi) };
-    DrawTextW(hdc, L"Play", -1, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(hdc, g_font_small);
-    SetTextColor(hdc, WF_CLR_MUTED);
-    RECT sub = { pad, wf_sc(44, g_dpi), pad + cw, wf_sc(62, g_dpi) };
-    DrawTextW(hdc, L"Overview of your current setup before launching.", -1, &sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    /* Card 1: Setup Summary */
-    int c1y = wf_sc(68, g_dpi), c1h = wf_sc(114, g_dpi);
-    wf_draw_card(hdc, pad, c1y, cw, c1h, g_dpi);
-
-    int lx = pad + wf_sc(16, g_dpi);
-    int lw = wf_sc(66, g_dpi);
-    int vx = lx + lw;
-    int vw = cw - wf_sc(16, g_dpi) - lw - wf_sc(86, g_dpi);
-    int rh = wf_sc(37, g_dpi);
-
-    int portable_cdn = g_hPortableCdn ? (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED) : 0;
-    wchar_t disp_val[96], mod_val[160], srv_val[256] = {0};
-    swprintf(disp_val, 96, L"%d \u00D7 %d  \u00B7  %ls", g_cur_w, g_cur_h, mode_label(g_cur_mode));
-    mods_get_summary(portable_cdn, NULL, 0, mod_val, 160);
-    if (g_hServer) GetWindowTextW(g_hServer, srv_val, 255);
-    if (!srv_val[0]) wcscpy(srv_val, L"http://127.0.0.1:8000");
-
-    const wchar_t *row_lbls[3] = { L"Display", L"Mods", L"Server" };
-    const wchar_t *row_vals[3] = { disp_val, mod_val, srv_val };
+    int portable_cdn = SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    wchar_t vals[3][256] = {{0}};
+    swprintf(vals[0], 256, L"%d \u00D7 %d  \u00B7  %ls", g_cur_w, g_cur_h, mode_label(g_cur_mode));
+    mods_get_summary(portable_cdn, NULL, 0, vals[1], 160);
+    GetWindowTextW(g_hServer, vals[2], 255);
+    if (!vals[2][0]) wcscpy(vals[2], L"http://127.0.0.1:8000");
+    card(hdc, PLAY_SETUP_Y, 114, NULL);
     for (int i = 0; i < 3; i++) {
-        int ry = c1y + i * rh;
-        if (i > 0) {
-            wf_fill_rect(hdc, lx, ry, cw - wf_sc(32, g_dpi), 1, WF_CLR_BORDER);
-        }
-        RECT rl = { lx, ry, lx + lw, ry + rh };
-        RECT rv = { vx, ry, vx + vw, ry + rh };
-        SelectObject(hdc, g_font_small);
-        SetTextColor(hdc, WF_CLR_MUTED);
-        DrawTextW(hdc, row_lbls[i], -1, &rl, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(hdc, (i == 2) ? g_font_small : g_font_bold);
-        SetTextColor(hdc, WF_CLR_TEXT);
-        DrawTextW(hdc, row_vals[i], -1, &rv, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        int y = PLAY_SETUP_Y + i * 38;
+        if (i) wf_fill_rect(hdc, S(INNER_X), S(y), S(INNER_W), 1, WF_CLR_BORDER);
+        text(hdc, g_font_small, WF_CLR_MUTED, g_tab_names[i + 1], INNER_X, y, 60, 38, DT_LEFT);
+        SIZE sz = {0};
+        HGDIOBJ of = SelectObject(hdc, g_font);
+        GetTextExtentPoint32W(hdc, vals[i], (int)wcslen(vals[i]), &sz);
+        SelectObject(hdc, of);
+        text(hdc, sz.cx > S(INNER_W - 62 - 78) ? g_font_small : g_font, WF_CLR_TEXT, vals[i], INNER_X + 62, y, INNER_W - 62 - 78, 38, DT_LEFT);
     }
 
-    /* Card 2: Quick Options */
-    int c2y = wf_sc(196, g_dpi), c2h = wf_sc(86, g_dpi);
-    wf_draw_card(hdc, pad, c2y, cw, c2h, g_dpi);
-    SelectObject(hdc, g_font_bold);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT c2t = { lx, c2y + wf_sc(10, g_dpi), pad + cw - wf_sc(16, g_dpi), c2y + wf_sc(30, g_dpi) };
-    DrawTextW(hdc, L"Quick Options", -1, &c2t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    card(hdc, PLAY_OPT_Y, 140, NULL);
+    option_row(hdc, PLAY_OPT_Y + 7, L"Keyboard controls", L"Switch them in-game with F1");
+    option_row(hdc, PLAY_OPT_Y + 51, L"FPS overlay", L"Performance display from DXVK");
+    option_row(hdc, PLAY_OPT_Y + 95, L"Dark mode", g_dark_note);
+    for (int i = 1; i < 3; i++) wf_fill_rect(hdc, S(INNER_X), S(PLAY_OPT_Y + 4 + i * 44), S(INNER_W), 1, WF_CLR_BORDER);
 
-    /* Card 3: Controls */
-    int c3y = wf_sc(296, g_dpi), c3h = wf_sc(66, g_dpi);
-    wf_draw_card(hdc, pad, c3y, cw, c3h, g_dpi);
-    int next_x = 0;
-    int r1y = c3y + wf_sc(11, g_dpi);
-    int r2y = c3y + wf_sc(37, g_dpi);
-    draw_keycap_row(hdc, lx, r1y, L"Space / Z / X", L"Flip & dash", &next_x);
-    draw_keycap_row(hdc, next_x + wf_sc(22, g_dpi), r1y, L"Q / E / Arrows", L"Side flip", NULL);
-    draw_keycap_row(hdc, lx, r2y, L"1  2  3", L"Skills (swipe up)", &next_x);
-    draw_keycap_row(hdc, next_x + wf_sc(22, g_dpi), r2y, L"F1", L"Toggle keyboard controls", NULL);
-
-    SelectObject(hdc, of);
+    card(hdc, PLAY_KEYS_Y, 78, NULL);
+    draw_keycap_row(hdc, INNER_X, PLAY_KEYS_Y + 12, L"Space / Z / X", L"Flip & dash");
+    draw_keycap_row(hdc, INNER_X + 206, PLAY_KEYS_Y + 12, L"Q / E / Arrows", L"Side flip");
+    draw_keycap_row(hdc, INNER_X, PLAY_KEYS_Y + 43, L"1  2  3", L"Skills");
+    draw_keycap_row(hdc, INNER_X + 206, PLAY_KEYS_Y + 43, L"F1", L"Keys on / off");
 }
 
+#define DISP_MODE_Y  104
+#define DISP_RES_Y   238
 static void paint_display_page(HWND hwnd, HDC hdc) {
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    wf_fill_rect(hdc, 0, 0, rc.right, rc.bottom, WF_CLR_BG);
+    static const wchar_t *const notes[3] = {
+        L"A normal window with a title bar.",
+        L"A window without title bar, at the size below.",
+        L"Fills your screen with the widescreen layout.",
+    };
+    wf_draw_title(hdc, g_font_title, L"Display", 0, S(TITLE_Y), g_win_w, g_dpi);
+    card(hdc, DISP_MODE_Y, 122, L"Window mode");
+    text(hdc, g_font_small, WF_CLR_MUTED, notes[g_cur_mode], INNER_X, DISP_MODE_Y + 92, INNER_W, 18, DT_LEFT);
 
-    int pad = wf_sc(24, g_dpi);
-    int cw = rc.right - pad * 2;
-    int lx = pad + wf_sc(16, g_dpi);
-    SetBkMode(hdc, TRANSPARENT);
+    card(hdc, DISP_RES_Y, 264, L"Resolution");
+    int fy = DISP_RES_Y + 92;
+    text(hdc, g_font_small, WF_CLR_MUTED, L"Width", INNER_X, fy, 100, 18, DT_LEFT);
+    text(hdc, g_font_small, WF_CLR_MUTED, L"Height", INNER_X + 124, fy, 100, 18, DT_LEFT);
+    text(hdc, g_font, WF_CLR_MUTED, L"\u00D7", INNER_X + 100, fy + 20, 24, 30, DT_CENTER);
+    wf_draw_input_box(hdc, g_hW, hwnd, g_dpi);
+    wf_draw_input_box(hdc, g_hH, hwnd, g_dpi);
 
-    HGDIOBJ of = SelectObject(hdc, g_font_title);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT hdr = { pad, wf_sc(18, g_dpi), pad + cw, wf_sc(44, g_dpi) };
-    DrawTextW(hdc, L"Display", -1, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(hdc, g_font_small);
-    SetTextColor(hdc, WF_CLR_MUTED);
-    RECT sub = { pad, wf_sc(44, g_dpi), pad + cw, wf_sc(62, g_dpi) };
-    DrawTextW(hdc, L"Set window mode and resolution for World Flipper.", -1, &sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    /* Card 1: Window Mode */
-    int c1y = wf_sc(68, g_dpi), c1h = wf_sc(84, g_dpi);
-    wf_draw_card(hdc, pad, c1y, cw, c1h, g_dpi);
-    SelectObject(hdc, g_font_bold);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT c1t = { lx, c1y + wf_sc(10, g_dpi), pad + cw - wf_sc(16, g_dpi), c1y + wf_sc(30, g_dpi) };
-    DrawTextW(hdc, L"Window Mode", -1, &c1t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    const wchar_t *mode_desc = L"Standard desktop window with title bar and borders.";
-    if (g_cur_mode == 1) mode_desc = L"Frameless window at the selected size (no title bar).";
-    else if (g_cur_mode == 2) mode_desc = L"Fills your monitor borderlessly with widescreen layout.";
-    SelectObject(hdc, g_font_small);
-    SetTextColor(hdc, WF_CLR_MUTED);
-    RECT mdr = { lx, c1y + wf_sc(58, g_dpi), pad + cw - wf_sc(16, g_dpi), c1y + wf_sc(76, g_dpi) };
-    DrawTextW(hdc, mode_desc, -1, &mdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    /* Card 2: Resolution */
-    int c2y = wf_sc(166, g_dpi), c2h = wf_sc(196, g_dpi);
-    wf_draw_card(hdc, pad, c2y, cw, c2h, g_dpi);
-    SelectObject(hdc, g_font_bold);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT c2t = { lx, c2y + wf_sc(10, g_dpi), pad + cw - wf_sc(16, g_dpi), c2y + wf_sc(30, g_dpi) };
-    DrawTextW(hdc, L"Resolution", -1, &c2t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    /* Clean padded rounded boxes around borderless edit inputs */
-    wf_draw_input_box(hdc, g_hW, hwnd, g_dpi, WF_CLR_INPUT_BDR);
-    wf_draw_input_box(hdc, g_hH, hwnd, g_dpi, WF_CLR_INPUT_BDR);
-
-    /* Aspect preview box on the right side of Resolution card */
-    int px = pad + cw - wf_sc(138, g_dpi);
-    int py = c2y + wf_sc(36, g_dpi);
-    int pw = wf_sc(122, g_dpi);
-    int ph = wf_sc(142, g_dpi);
+    /* Shape of the game window */
+    int px = S(INNER_X + INNER_W - 142), py = S(fy + 2), pw = S(142), ph = S(156);
     RECT pbox = { px, py, px + pw, py + ph };
-    wf_fill_round_rect(hdc, &pbox, wf_sc(6, g_dpi), WF_CLR_BG, WF_CLR_BORDER);
-
-    /* Proportional inner game screen silhouette */
-    int max_sw = pw - wf_sc(26, g_dpi);
-    int max_sh = ph - wf_sc(58, g_dpi);
-    int w_in = g_cur_w > 0 ? g_cur_w : 540;
-    int h_in = g_cur_h > 0 ? g_cur_h : 960;
-    int sw = max_sw;
-    int sh = MulDiv(sw, h_in, w_in);
-    if (sh > max_sh) {
-        sh = max_sh;
-        sw = MulDiv(sh, w_in, h_in);
-    }
-    if (sw < wf_sc(18, g_dpi)) sw = wf_sc(18, g_dpi);
-    if (sh < wf_sc(18, g_dpi)) sh = wf_sc(18, g_dpi);
-
-    int area_cy = py + wf_sc(12, g_dpi) + max_sh / 2;
-    int sx = px + (pw - sw) / 2;
-    int sy = area_cy - sh / 2;
+    if (!wf_sprite_box(hdc, WF_SPR_INPUT, &pbox, WF_CLR_BG, g_dpi)) wf_fill_round_rect(hdc, &pbox, S(6), WF_CLR_BG, WF_CLR_BORDER);
+    int w_in = g_cur_w > 0 ? g_cur_w : 540, h_in = g_cur_h > 0 ? g_cur_h : 960;
+    int max_sw = pw - S(26), max_sh = ph - S(64), sw = max_sw, sh = MulDiv(sw, h_in, w_in);
+    if (sh > max_sh) { sh = max_sh; sw = MulDiv(sh, w_in, h_in); }
+    sw = max(sw, S(18));
+    sh = max(sh, S(18));
+    int sx = px + (pw - sw) / 2, sy = py + S(12) + (max_sh - sh) / 2;
     RECT scr = { sx, sy, sx + sw, sy + sh };
-    wf_fill_round_rect(hdc, &scr, wf_sc(4, g_dpi), WF_CLR_ACCENT_SOFT, WF_CLR_ACCENT);
+    wf_fill_round_rect(hdc, &scr, S(4), WF_CLR_PREVIEW, WF_CLR_GREEN);
 
     /* Ratio & orientation readout (snap near-standard ratios for readability) */
     double ar = (double)w_in / (double)h_in;
@@ -897,73 +901,30 @@ static void paint_display_page(HWND hwnd, HDC hdc) {
         else swprintf(ratio_str, 32, L"%.2f:1", ar);
     }
     const wchar_t *orient = (w_in > h_in) ? L"Landscape" : (w_in < h_in ? L"Portrait" : L"Square");
-
-    SelectObject(hdc, g_font_bold);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT rr = { px, py + ph - wf_sc(42, g_dpi), px + pw, py + ph - wf_sc(24, g_dpi) };
-    DrawTextW(hdc, ratio_str, -1, &rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(hdc, g_font_small);
-    SetTextColor(hdc, WF_CLR_MUTED);
-    RECT or_r = { px, py + ph - wf_sc(24, g_dpi), px + pw, py + ph - wf_sc(8, g_dpi) };
-    DrawTextW(hdc, orient, -1, &or_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(hdc, of);
+    wf_text(hdc, g_font_bold, WF_CLR_TEXT, ratio_str, px, py + ph - S(46), pw, S(20), DT_CENTER);
+    wf_text(hdc, g_font_small, WF_CLR_MUTED, orient, px, py + ph - S(26), pw, S(18), DT_CENTER);
 }
 
+#define SRV_URL_Y   104
+#define SRV_ACC_Y   274
+#define SRV_DATA_Y  378
 static void paint_server_page(HWND hwnd, HDC hdc) {
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    wf_fill_rect(hdc, 0, 0, rc.right, rc.bottom, WF_CLR_BG);
+    wf_draw_title(hdc, g_font_title, L"Server", 0, S(TITLE_Y), g_win_w, g_dpi);
+    card(hdc, SRV_URL_Y, 158, L"Addresses");
+    text(hdc, g_font_small, WF_CLR_MUTED, L"Server URL", INNER_X, SRV_URL_Y + 38, INNER_W, 18, DT_LEFT);
+    text(hdc, g_font_small, WF_CLR_MUTED, L"CDN URL", INNER_X, SRV_URL_Y + 93, INNER_W, 18, DT_LEFT);
+    wf_draw_input_box(hdc, g_hServer, hwnd, g_dpi);
+    wf_draw_input_box(hdc, g_hCdn, hwnd, g_dpi);
 
-    int pad = wf_sc(24, g_dpi);
-    int cw = rc.right - pad * 2;
-    int lx = pad + wf_sc(16, g_dpi);
-    SetBkMode(hdc, TRANSPARENT);
+    wchar_t status[160] = {0};
+    int signed_in = 0;
+    reflipped_get_status_summary(g_ini_path, status, 160, &signed_in);
+    card(hdc, SRV_ACC_Y, 92, L"Reflipped account & save");
+    text(hdc, g_font_small, signed_in ? WF_CLR_GREEN : WF_CLR_MUTED, status, INNER_X, SRV_ACC_Y + 42, INNER_W - 152, 38, DT_LEFT | DT_WORDBREAK);
 
-    HGDIOBJ of = SelectObject(hdc, g_font_title);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT hdr = { pad, wf_sc(18, g_dpi), pad + cw, wf_sc(44, g_dpi) };
-    DrawTextW(hdc, L"Server", -1, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(hdc, g_font_small);
-    SetTextColor(hdc, WF_CLR_MUTED);
-    RECT sub = { pad, wf_sc(44, g_dpi), pad + cw, wf_sc(62, g_dpi) };
-    DrawTextW(hdc, L"Connection endpoints and local game data folder.", -1, &sub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    /* Card 1: Server Endpoints */
-    wf_draw_card(hdc, pad, wf_sc(66, g_dpi), cw, wf_sc(138, g_dpi), g_dpi);
-    SelectObject(hdc, g_font_bold);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT c1t = { lx, wf_sc(74, g_dpi), pad + cw - wf_sc(128, g_dpi), wf_sc(92, g_dpi) };
-    DrawTextW(hdc, L"Server Endpoints", -1, &c1t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    wf_draw_input_box(hdc, g_hServer, hwnd, g_dpi, WF_CLR_INPUT_BDR);
-    wf_draw_input_box(hdc, g_hCdn, hwnd, g_dpi, WF_CLR_INPUT_BDR);
-
-    /* Card 2: Reflipped / Megaflipped Account & Save */
-    wf_draw_card(hdc, pad, wf_sc(214, g_dpi), cw, wf_sc(68, g_dpi), g_dpi);
-    SelectObject(hdc, g_font_bold);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT c2t = { lx, wf_sc(224, g_dpi), pad + cw - wf_sc(156, g_dpi), wf_sc(242, g_dpi) };
-    DrawTextW(hdc, L"Reflipped Account & Save", -1, &c2t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    wchar_t rf_status[160] = {0};
-    int rf_signed_in = 0;
-    reflipped_get_status_summary(g_ini_path, rf_status, 160, &rf_signed_in);
-    SelectObject(hdc, g_font_small);
-    SetTextColor(hdc, rf_signed_in ? WF_CLR_GREEN : WF_CLR_MUTED);
-    RECT c2s = { lx, wf_sc(248, g_dpi), pad + cw - wf_sc(156, g_dpi), wf_sc(268, g_dpi) };
-    DrawTextW(hdc, rf_status, -1, &c2s, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-
-    /* Card 3: Storage */
-    wf_draw_card(hdc, pad, wf_sc(292, g_dpi), cw, wf_sc(76, g_dpi), g_dpi);
-    SelectObject(hdc, g_font_bold);
-    SetTextColor(hdc, WF_CLR_TEXT);
-    RECT c3t = { lx, wf_sc(300, g_dpi), pad + cw - wf_sc(16, g_dpi), wf_sc(318, g_dpi) };
-    DrawTextW(hdc, L"Game Data Storage", -1, &c3t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    SelectObject(hdc, of);
+    card(hdc, SRV_DATA_Y, 104, L"Game data");
+    option_row(hdc, SRV_DATA_Y + 42, L"Portable game data", L"Store the download next to WorldFlipper.exe");
+    text(hdc, g_font_small, WF_CLR_MUTED, L"%APPDATA% then links to .\\asset_download", INNER_X, SRV_DATA_Y + 78, INNER_W, 17, DT_LEFT);
 }
 
 static LRESULT CALLBACK page_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -973,28 +934,25 @@ static LRESULT CALLBACK page_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
-            if (page_id == TAB_PLAY) paint_play_page(hwnd, hdc);
+            wf_buffer_t b;
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HDC hdc = wf_buffer_begin(&b, BeginPaint(hwnd, &ps), &rc);
+            wf_fill_rect(hdc, 0, 0, rc.right, rc.bottom, WF_CLR_BG);
+            wf_draw_ring(hdc, rc.right, S(FOOTER_Y), g_dpi);
+            if (page_id == TAB_PLAY) paint_play_page(hdc);
             else if (page_id == TAB_DISPLAY) paint_display_page(hwnd, hdc);
             else if (page_id == TAB_SERVER) paint_server_page(hwnd, hdc);
+            launcher_paint_header(hdc, rc.right);
+            wf_buffer_end(&b);
             EndPaint(hwnd, &ps);
             return 0;
         }
-        case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLORBTN: {
+        case WM_CTLCOLOREDIT: {
             HDC hdc = (HDC)wp;
-            HWND ctrl = (HWND)lp;
-            int id = GetDlgCtrlID(ctrl);
-            SetBkMode(hdc, TRANSPARENT);
-            if (id == ID_KB_CONTROLS || id == ID_DXVK_HUD ||
-                id == ID_MODE_WINDOWED || id == ID_MODE_BORDERLESS || id == ID_MODE_FULLSCREEN ||
-                id == ID_PORTABLE_CDN) {
-                SetTextColor(hdc, WF_CLR_TEXT);
-                return (LRESULT)g_br_card;
-            }
-            SetBkColor(hdc, WF_CLR_CARD);
-            SetTextColor(hdc, WF_CLR_MUTED);
-            return (LRESULT)g_br_card;
+            SetBkColor(hdc, WF_CLR_FIELD);
+            SetTextColor(hdc, WF_CLR_TEXT);
+            return (LRESULT)wf_dc_brush(hdc, WF_CLR_FIELD);
         }
         case WM_DRAWITEM: {
             const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
@@ -1008,6 +966,7 @@ static LRESULT CALLBACK page_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return SendMessageW(g_hMain, WM_COMMAND, wp, lp);
         case WM_DESTROY:
             RemovePropW(hwnd, L"wf_page");
+            RemovePropW(hwnd, L"wf_dpi");
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1021,54 +980,20 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
 
-            /* Sidebar */
-            wf_fill_rect(hdc, 0, 0, g_sidebar_w, g_win_h, WF_CLR_SIDEBAR);
-            wf_fill_rect(hdc, g_sidebar_w - 1, 0, 1, g_win_h, WF_CLR_BORDER);
-
-            /* Sidebar brand block */
-            int bx = wf_sc(16, g_dpi);
-            int tx = bx;
-            if (g_app_icon) {
-                int isz = wf_sc(30, g_dpi);
-                DrawIconEx(hdc, bx, wf_sc(20, g_dpi), g_app_icon, isz, isz, 0, NULL, DI_NORMAL);
-                tx = bx + isz + wf_sc(9, g_dpi);
-            }
-            SetBkMode(hdc, TRANSPARENT);
-            HGDIOBJ of = SelectObject(hdc, g_font_brand);
-            SetTextColor(hdc, WF_CLR_TEXT);
-            RECT br1 = { tx, wf_sc(18, g_dpi), g_sidebar_w - wf_sc(8, g_dpi), wf_sc(37, g_dpi) };
-            DrawTextW(hdc, L"World Flipper", -1, &br1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-            SelectObject(hdc, g_font_small);
-            SetTextColor(hdc, WF_CLR_MUTED);
-            RECT br2 = { tx, wf_sc(36, g_dpi), g_sidebar_w - wf_sc(8, g_dpi), wf_sc(52, g_dpi) };
-            DrawTextW(hdc, L"Starpoint", -1, &br2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-
-            wf_fill_rect(hdc, wf_sc(16, g_dpi), wf_sc(66, g_dpi), g_sidebar_w - wf_sc(32, g_dpi), 1, WF_CLR_BORDER);
-
-            /* Subtle version tag at bottom of sidebar */
-            SetTextColor(hdc, WF_CLR_FAINT);
-            RECT vr = { wf_sc(18, g_dpi), g_win_h - wf_sc(36, g_dpi), g_sidebar_w - wf_sc(14, g_dpi), g_win_h - wf_sc(16, g_dpi) };
-            DrawTextW(hdc, L"v0.0.81", -1, &vr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-            /* Footer bar */
-            int fy = g_win_h - g_footer_h;
-            wf_fill_rect(hdc, g_sidebar_w, fy, g_win_w - g_sidebar_w, g_footer_h, WF_CLR_FOOTER);
-            wf_fill_rect(hdc, g_sidebar_w, fy, g_win_w - g_sidebar_w, 1, WF_CLR_BORDER);
-
-            SelectObject(hdc, of);
+            FillRect(hdc, &ps.rcPaint, wf_dc_brush(hdc, WF_CLR_BG));
+            if (g_active_tab != TAB_MODS) wf_draw_ring(hdc, g_win_w, S(FOOTER_Y), g_dpi);
             EndPaint(hwnd, &ps);
             return 0;
         }
-        case WM_CTLCOLORSTATIC: {
-            HDC hdc = (HDC)wp;
-            HWND ctrl = (HWND)lp;
-            if (ctrl == g_hFooterInfo) {
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, WF_CLR_MUTED);
-                return (LRESULT)g_br_footer;
+        case WM_TIMER: {
+            int frame = WF_ICON_FIRST + (int)((GetTickCount() - g_icon_start) * 60 / 1000);
+            if (frame >= WF_ICON_LAST) {
+                frame = WF_ICON_LAST;
+                KillTimer(hwnd, 1);
             }
-            break;
+            g_icon_frame = frame;
+            InvalidateRect(g_hNav[g_active_tab], NULL, FALSE);
+            return 0;
         }
         case WM_DRAWITEM: {
             const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
@@ -1077,7 +1002,8 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     draw_nav_item(dis, (int)(dis->CtlID - ID_NAV_BASE));
                     return TRUE;
                 }
-                wf_draw_button(dis, g_dpi, WF_CLR_FOOTER);
+                if (dis->CtlID == ID_QUIT) draw_quit_item(dis);
+                else wf_draw_button(dis, g_dpi, WF_CLR_BG);
                 return TRUE;
             }
             break;
@@ -1094,18 +1020,10 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 switch_tab(TAB_MODS);
             } else if (id == ID_PLAY_GO_SERVER) {
                 switch_tab(TAB_SERVER);
-            } else if (id == ID_PRESET && code == CBN_SELCHANGE && !g_updating) {
-                int sel = (int)SendMessageW(g_hPreset, CB_GETCURSEL, 0, 0);
-                if (sel >= 0 && sel < NUM_PRESETS - 1) {
-                    int pw = g_presets[sel].w;
-                    int ph = g_presets[sel].h;
-                    if (pw > ph) {
-                        set_current_mode(2);
-                    } else if (get_current_mode() == 2) {
-                        set_current_mode(0);
-                    }
-                    set_wh_edits(pw, ph);
-                }
+            } else if (id == ID_PRESET) {
+                show_preset_menu();
+            } else if (id == ID_PRESET_PREV || id == ID_PRESET_NEXT) {
+                step_preset(id == ID_PRESET_NEXT ? 1 : -1);
             } else if (id == ID_MODE_WINDOWED || id == ID_MODE_BORDERLESS || id == ID_MODE_FULLSCREEN) {
                 if (code == BN_CLICKED) {
                     int mode = (id == ID_MODE_FULLSCREEN) ? 2 : (id == ID_MODE_BORDERLESS ? 1 : 0);
@@ -1132,10 +1050,6 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 int portable = (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 if (g_hPages[TAB_MODS]) mods_panel_set_portable(g_hPages[TAB_MODS], portable);
                 sync_summaries();
-            } else if (id == ID_SERVER_URL && code == EN_CHANGE && !g_updating) {
-                if (g_hPages[TAB_PLAY] && IsWindowVisible(g_hPages[TAB_PLAY])) {
-                    InvalidateRect(g_hPages[TAB_PLAY], NULL, FALSE);
-                }
             } else if (id == ID_SERVER_RESET) {
                 g_updating = 1;
                 set_edit_utf8(g_hServer, DEF_SERVER_URL);
@@ -1148,7 +1062,6 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 int changed = reflipped_show_dialog(
                     hwnd, cur_srv, g_ini_path, g_dpi,
                     g_font, g_font_bold, g_font_small, g_font_title,
-                    g_br_bg, g_br_card,
                     new_srv, sizeof(new_srv), new_cdn, sizeof(new_cdn)
                 );
                 if (new_srv[0]) {
@@ -1166,6 +1079,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 sync_summaries();
             } else if (id == ID_DARK_MODE) {
                 int portable = (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                update_dark_mode_button(); /* the switch flips itself; show the real state */
                 if (g_dark_percent >= 0) return 0;
                 if (g_cur_dark_mode || !dark_ui_needs_build(portable)) {
                     set_dark_mode(!g_cur_dark_mode);
@@ -1217,6 +1131,16 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static HWND add_button(HWND parent, HFONT font, const wchar_t *label, int x, int y, int w, int h, int id, int look) {
+    HWND b = add_ctrl(parent, font, L"BUTTON", label, BS_OWNERDRAW | WS_TABSTOP, 0, x, y, w, h, id);
+    wf_attach_hover(b, look);
+    return b;
+}
+
+static HWND add_switch(HWND page, const wchar_t *label, int y, int id) {
+    return add_ctrl(page, g_font, WF_TOGGLE_CLASS, label, WS_TABSTOP, 0, S(INNER_X + INNER_W - SWITCH_W), S(y), S(SWITCH_W), S(SWITCH_H), id);
+}
+
 static HWND create_page(HINSTANCE hInst, int tab, int x, int y, int w, int h) {
     HWND p = CreateWindowExW(
         0, L"WFStarpointPage", L"",
@@ -1224,12 +1148,16 @@ static HWND create_page(HINSTANCE hInst, int tab, int x, int y, int w, int h) {
         x, y, w, h, g_hMain, NULL, hInst, NULL
     );
     SetPropW(p, L"wf_page", (HANDLE)(INT_PTR)tab);
+    SetPropW(p, L"wf_dpi", (HANDLE)(INT_PTR)g_dpi);
     return p;
 }
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmdShow) {
     (void)hPrev;
     init_paths();
+
+    /* Setup runs this once after copying the files, so the first start is quick. */
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--prepare-ui")) return wf_skin_prepare(g_exe_dir_w) ? 0 : 1;
 
     char wbuf[32], hbuf[32], bbuf[16], fsbuf[16], hudbuf[16], kbbuf[16], pcdnbuf[16], dmbuf[16], srv[512], cdn[512];
     ini_get("starpoint", "width", "540", wbuf, sizeof(wbuf));
@@ -1266,17 +1194,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     if (screen_dc) ReleaseDC(NULL, screen_dc);
     if (g_dpi <= 0) g_dpi = 96;
 
-    g_win_w = wf_sc(674, g_dpi);
-    g_win_h = wf_sc(440, g_dpi);
-    g_sidebar_w = wf_sc(180, g_dpi);
-    g_footer_h = wf_sc(60, g_dpi);
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    RECT wr = { 0, 0, 0, 0 }, wa = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    AdjustWindowRect(&wr, style, FALSE);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    int room = (wa.bottom - wa.top) - (wr.bottom - wr.top);
+    if (room > 0 && wf_sc(WIN_H, g_dpi) > room) g_dpi = room * 96 / WIN_H; /* small screens */
+    g_win_w = S(WIN_W);
+    g_win_h = S(WIN_H);
 
-    g_br_bg = CreateSolidBrush(WF_CLR_BG);
-    g_br_card = CreateSolidBrush(WF_CLR_CARD);
-    g_br_footer = CreateSolidBrush(WF_CLR_FOOTER);
+    wf_skin_load(hInst, g_exe_dir_w);
+    wf_set_dark(g_cur_dark_mode);
 
     g_app_icon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                   wf_sc(30, g_dpi), wf_sc(30, g_dpi), LR_DEFAULTCOLOR);
+                                   S(22), S(22), LR_DEFAULTCOLOR);
 
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(wc);
@@ -1298,198 +1229,81 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     pwc.lpszClassName = L"WFStarpointPage";
     RegisterClassExW(&pwc);
 
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    RECT wr = { 0, 0, g_win_w, g_win_h };
+    wr = (RECT){ 0, 0, g_win_w, g_win_h };
     AdjustWindowRect(&wr, style, FALSE);
-    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     int ow = wr.right - wr.left, oh = wr.bottom - wr.top;
 
     g_hMain = CreateWindowExW(
         0, wc.lpszClassName, L"World Flipper \u2014 Starpoint Launcher",
-        style, (sw - ow) / 2, (sh - oh) / 2, ow, oh,
+        style, (wa.left + wa.right - ow) / 2, (wa.top + wa.bottom - oh) / 2, ow, oh,
         NULL, NULL, hInst, NULL
     );
+    wf_dark_titlebar(g_hMain);
 
-    g_font = CreateFontW(-wf_sc(13, g_dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    g_font_bold = CreateFontW(-wf_sc(13, g_dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    g_font_small = CreateFontW(-wf_sc(12, g_dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    g_font_small_bold = CreateFontW(-wf_sc(11, g_dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                    CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    g_font_title = CreateFontW(-wf_sc(19, g_dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    g_font_brand = CreateFontW(-wf_sc(14, g_dpi), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                               CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    g_font = wf_font(13, 0, g_dpi);
+    g_font_bold = wf_font(13, 1, g_dpi);
+    g_font_small = wf_font(11, 0, g_dpi);
+    g_font_small_bold = wf_font(11, 1, g_dpi);
+    g_font_title = wf_font(18, 1, g_dpi);
 
-    /* Sidebar navigation */
-    int ny = wf_sc(82, g_dpi);
-    for (int i = 0; i < NUM_TABS; i++) {
-        g_hNav[i] = add_ctrl(g_hMain, g_font, L"BUTTON", g_tab_names[i],
-                             BS_OWNERDRAW | WS_TABSTOP, 0,
-                             wf_sc(10, g_dpi), ny, g_sidebar_w - wf_sc(20, g_dpi), wf_sc(36, g_dpi),
-                             ID_NAV_BASE + i);
-        wf_attach_hover(g_hNav[i], WF_BTN_SECONDARY);
-        ny += wf_sc(40, g_dpi);
+#define BTN(parent, font, label, x, y, w, h, id, look) \
+    add_button(parent, font, label, S(x), S(y), S(w), S(h), id, look)
+
+    /* ---------- Play ---------- */
+    HWND page = g_hPages[TAB_PLAY] = create_page(hInst, TAB_PLAY, 0, 0, g_win_w, S(PAGE_H));
+    static const wchar_t *const go[3] = { L"Change", L"Manage", L"Configure" };
+    for (int i = 0; i < 3; i++) {
+        BTN(page, g_font_small_bold, go[i], INNER_X + INNER_W - 74, PLAY_SETUP_Y + 7 + i * 38, 74, 24, ID_PLAY_GO_DISPLAY + i, WF_BTN_LINK);
     }
+    g_hKb = add_switch(page, L"Keyboard controls", PLAY_OPT_Y + 11, ID_KB_CONTROLS);
+    g_hHud = add_switch(page, L"FPS overlay", PLAY_OPT_Y + 55, ID_DXVK_HUD);
+    g_hDarkMode = add_switch(page, L"Dark mode", PLAY_OPT_Y + 99, ID_DARK_MODE);
 
-    int px = g_sidebar_w;
-    int pw = g_win_w - g_sidebar_w;
-    int ph = g_win_h - g_footer_h;
-    int pad = wf_sc(24, g_dpi);
-    int cw = pw - pad * 2;
-    int lx = pad + wf_sc(16, g_dpi);
-
-    /* ---------- Page 0: Play ---------- */
-    g_hPages[TAB_PLAY] = create_page(hInst, TAB_PLAY, px, 0, pw, ph);
-    int rbx = pad + cw - wf_sc(86, g_dpi);
-    HWND hGoDisp = add_ctrl(g_hPages[TAB_PLAY], g_font_small_bold, L"BUTTON", L"Change",
-                            BS_OWNERDRAW | WS_TABSTOP, 0,
-                            rbx, wf_sc(75, g_dpi), wf_sc(74, g_dpi), wf_sc(23, g_dpi), ID_PLAY_GO_DISPLAY);
-    wf_attach_hover(hGoDisp, WF_BTN_LINK);
-    HWND hGoMods = add_ctrl(g_hPages[TAB_PLAY], g_font_small_bold, L"BUTTON", L"Manage",
-                            BS_OWNERDRAW | WS_TABSTOP, 0,
-                            rbx, wf_sc(112, g_dpi), wf_sc(74, g_dpi), wf_sc(23, g_dpi), ID_PLAY_GO_MODS);
-    wf_attach_hover(hGoMods, WF_BTN_LINK);
-    HWND hGoSrv = add_ctrl(g_hPages[TAB_PLAY], g_font_small_bold, L"BUTTON", L"Configure",
-                           BS_OWNERDRAW | WS_TABSTOP, 0,
-                           rbx, wf_sc(149, g_dpi), wf_sc(74, g_dpi), wf_sc(23, g_dpi), ID_PLAY_GO_SERVER);
-    wf_attach_hover(hGoSrv, WF_BTN_LINK);
-
-    g_hKb = add_ctrl(g_hPages[TAB_PLAY], g_font, L"BUTTON", L"Keyboard controls",
-                     BS_AUTOCHECKBOX | WS_TABSTOP, 0,
-                     lx, wf_sc(229, g_dpi), wf_sc(166, g_dpi), wf_sc(22, g_dpi), ID_KB_CONTROLS);
-    add_ctrl(g_hPages[TAB_PLAY], g_font_small, L"STATIC", L"Toggle live in-game with F1",
-             SS_CENTERIMAGE, 0, lx + wf_sc(176, g_dpi), wf_sc(229, g_dpi), wf_sc(220, g_dpi), wf_sc(22, g_dpi), 0);
-
-    g_hHud = add_ctrl(g_hPages[TAB_PLAY], g_font, L"BUTTON", L"Show FPS overlay",
-                      BS_AUTOCHECKBOX | WS_TABSTOP, 0,
-                      lx, wf_sc(253, g_dpi), wf_sc(166, g_dpi), wf_sc(22, g_dpi), ID_DXVK_HUD);
-    add_ctrl(g_hPages[TAB_PLAY], g_font_small, L"STATIC", L"Vulkan / DXVK performance HUD",
-             SS_CENTERIMAGE, 0, lx + wf_sc(176, g_dpi), wf_sc(253, g_dpi), wf_sc(220, g_dpi), wf_sc(22, g_dpi), 0);
-
-    g_hDarkMode = add_ctrl(g_hPages[TAB_PLAY], g_font_small_bold, L"BUTTON", g_cur_dark_mode ? L"Dark mode: On" : L"Dark mode: Off",
-                           BS_OWNERDRAW | WS_TABSTOP, 0,
-                           pad + cw - wf_sc(114, g_dpi), wf_sc(204, g_dpi), wf_sc(102, g_dpi), wf_sc(24, g_dpi), ID_DARK_MODE);
-    wf_attach_hover(g_hDarkMode, g_cur_dark_mode ? WF_BTN_SOFT_ACCENT : WF_BTN_SECONDARY);
-
-    /* ---------- Page 1: Display ---------- */
-    g_hPages[TAB_DISPLAY] = create_page(hInst, TAB_DISPLAY, px, 0, pw, ph);
-    g_hModeWin = add_ctrl(g_hPages[TAB_DISPLAY], g_font, L"BUTTON", L"Windowed",
-                          BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 0,
-                          lx, wf_sc(102, g_dpi), wf_sc(106, g_dpi), wf_sc(22, g_dpi), ID_MODE_WINDOWED);
-    g_hModeBdr = add_ctrl(g_hPages[TAB_DISPLAY], g_font, L"BUTTON", L"Borderless",
-                          BS_AUTORADIOBUTTON | WS_TABSTOP, 0,
-                          lx + wf_sc(118, g_dpi), wf_sc(102, g_dpi), wf_sc(106, g_dpi), wf_sc(22, g_dpi), ID_MODE_BORDERLESS);
-    g_hModeFs  = add_ctrl(g_hPages[TAB_DISPLAY], g_font, L"BUTTON", L"Fullscreen",
-                          BS_AUTORADIOBUTTON | WS_TABSTOP, 0,
-                          lx + wf_sc(236, g_dpi), wf_sc(102, g_dpi), wf_sc(116, g_dpi), wf_sc(22, g_dpi), ID_MODE_FULLSCREEN);
-
-    int dw_left = cw - wf_sc(170, g_dpi);
-    add_ctrl(g_hPages[TAB_DISPLAY], g_font_small, L"STATIC", L"Preset",
-             0, 0, lx, wf_sc(202, g_dpi), dw_left, wf_sc(18, g_dpi), 0);
-    g_hPreset = add_ctrl(g_hPages[TAB_DISPLAY], g_font, L"COMBOBOX", L"",
-                         CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0,
-                         lx, wf_sc(220, g_dpi), dw_left, wf_sc(240, g_dpi), ID_PRESET);
-    for (int i = 0; i < NUM_PRESETS; i++) {
-        SendMessageW(g_hPreset, CB_ADDSTRING, 0, (LPARAM)g_presets[i].label);
+    /* ---------- Display ---------- */
+    page = g_hPages[TAB_DISPLAY] = create_page(hInst, TAB_DISPLAY, 0, 0, g_win_w, S(PAGE_H));
+    static const wchar_t *const modes[3] = { L"Windowed", L"Borderless", L"Fullscreen" };
+    HWND *mode_wnd[3] = { &g_hModeWin, &g_hModeBdr, &g_hModeFs };
+    for (int i = 0; i < 3; i++) {
+        *mode_wnd[i] = add_ctrl(page, g_font, WF_TOGGLE_CLASS, modes[i], WF_TOGGLE_SEGMENT | WS_TABSTOP, 0,
+                                S(INNER_X - 3 + i * 135), S(DISP_MODE_Y + 44), S(132), S(42), ID_MODE_WINDOWED + i);
     }
+    BTN(page, g_font, L"<", INNER_X - 6, DISP_RES_Y + 44, 36, 40, ID_PRESET_PREV, WF_BTN_ARROW_LEFT);
+    g_hPreset = BTN(page, g_font, L"", INNER_X + 30, DISP_RES_Y + 43, INNER_W - 60, 42, ID_PRESET, WF_BTN_SECONDARY);
+    BTN(page, g_font, L">", INNER_X + INNER_W - 30, DISP_RES_Y + 44, 36, 40, ID_PRESET_NEXT, WF_BTN_ARROW_RIGHT);
+    for (int i = 0; i < 2; i++) {
+        HWND e = add_ctrl(page, g_font, L"EDIT", L"", ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, 0,
+                          S(INNER_X + 8 + i * 124), S(DISP_RES_Y + 117), S(84), S(20), i ? ID_HEIGHT : ID_WIDTH);
+        if (i) g_hH = e; else g_hW = e;
+    }
+    BTN(page, g_font, L"Fit to screen", INNER_X - 3, DISP_RES_Y + 158, 230, 42, ID_FIT, WF_BTN_SECONDARY);
+    BTN(page, g_font, L"Native fullscreen", INNER_X - 3, DISP_RES_Y + 206, 230, 42, ID_NATIVE, WF_BTN_SECONDARY);
 
-    int ew = wf_sc(82, g_dpi);
-    int eh = wf_sc(18, g_dpi);
-    int inset = wf_sc(8, g_dpi);
-    add_ctrl(g_hPages[TAB_DISPLAY], g_font_small, L"STATIC", L"Width",
-             0, 0, lx, wf_sc(259, g_dpi), ew, wf_sc(18, g_dpi), 0);
-    g_hW = add_ctrl(g_hPages[TAB_DISPLAY], g_font, L"EDIT", L"",
-                    ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, 0,
-                    lx + inset, wf_sc(283, g_dpi), ew - inset * 2, eh, ID_WIDTH);
-
-    add_ctrl(g_hPages[TAB_DISPLAY], g_font, L"STATIC", L"\u00D7",
-             SS_CENTER | SS_CENTERIMAGE, 0,
-             lx + ew + wf_sc(4, g_dpi), wf_sc(279, g_dpi), wf_sc(18, g_dpi), wf_sc(26, g_dpi), 0);
-
-    add_ctrl(g_hPages[TAB_DISPLAY], g_font_small, L"STATIC", L"Height",
-             0, 0, lx + ew + wf_sc(26, g_dpi), wf_sc(259, g_dpi), ew, wf_sc(18, g_dpi), 0);
-    g_hH = add_ctrl(g_hPages[TAB_DISPLAY], g_font, L"EDIT", L"",
-                    ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP, 0,
-                    lx + ew + wf_sc(26, g_dpi) + inset, wf_sc(283, g_dpi), ew - inset * 2, eh, ID_HEIGHT);
-
-    HWND hFit = add_ctrl(g_hPages[TAB_DISPLAY], g_font_small, L"BUTTON", L"Fit Screen",
-                         BS_OWNERDRAW | WS_TABSTOP, 0,
-                         lx, wf_sc(318, g_dpi), wf_sc(90, g_dpi), wf_sc(28, g_dpi), ID_FIT);
-    wf_attach_hover(hFit, WF_BTN_SECONDARY);
-    HWND hNative = add_ctrl(g_hPages[TAB_DISPLAY], g_font_small, L"BUTTON", L"Native",
-                            BS_OWNERDRAW | WS_TABSTOP, 0,
-                            lx + wf_sc(98, g_dpi), wf_sc(318, g_dpi), wf_sc(76, g_dpi), wf_sc(28, g_dpi), ID_NATIVE);
-    wf_attach_hover(hNative, WF_BTN_SECONDARY);
-
-    /* ---------- Page 2: Mods ---------- */
+    /* ---------- Mods ---------- */
     g_hPages[TAB_MODS] = mods_create_panel(
-        g_hMain, hInst, px, 0, pw, ph,
+        g_hMain, hInst, 0, 0, g_win_w, S(PAGE_H),
         cur_portable_cdn, g_dpi,
         g_font, g_font_bold, g_font_small, g_font_title,
-        g_br_bg, g_br_card,
         on_mods_changed, NULL
     );
 
-    /* ---------- Page 3: Server ---------- */
-    g_hPages[TAB_SERVER] = create_page(hInst, TAB_SERVER, px, 0, pw, ph);
-    int sw_in = cw - wf_sc(32, g_dpi);
-    HWND hReset = add_ctrl(g_hPages[TAB_SERVER], g_font_small_bold, L"BUTTON", L"Reset Defaults",
-                           BS_OWNERDRAW | WS_TABSTOP, 0,
-                           lx + sw_in - wf_sc(102, g_dpi), wf_sc(73, g_dpi), wf_sc(102, g_dpi), wf_sc(20, g_dpi), ID_SERVER_RESET);
-    wf_attach_hover(hReset, WF_BTN_LINK);
+    /* ---------- Server ---------- */
+    page = g_hPages[TAB_SERVER] = create_page(hInst, TAB_SERVER, 0, 0, g_win_w, S(PAGE_H));
+    BTN(page, g_font_small_bold, L"Reset defaults", INNER_X + INNER_W - 104, SRV_URL_Y + 11, 104, 24, ID_SERVER_RESET, WF_BTN_LINK);
+    g_hServer = add_ctrl(page, g_font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0,
+                         S(INNER_X + 8), S(SRV_URL_Y + 62), S(INNER_W - 16), S(20), ID_SERVER_URL);
+    g_hCdn = add_ctrl(page, g_font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0,
+                      S(INNER_X + 8), S(SRV_URL_Y + 117), S(INNER_W - 16), S(20), ID_CDN_URL);
+    BTN(page, g_font, L"Account / Save", INNER_X + INNER_W - 142, SRV_ACC_Y + 40, 145, 42, ID_REFLIPPED_ACCT, WF_BTN_SOFT_ACCENT);
+    g_hPortableCdn = add_switch(page, L"Portable game data", SRV_DATA_Y + 42, ID_PORTABLE_CDN);
 
-    add_ctrl(g_hPages[TAB_SERVER], g_font_small, L"STATIC", L"Server URL",
-             0, 0, lx, wf_sc(96, g_dpi), sw_in, wf_sc(16, g_dpi), 0);
-    g_hServer = add_ctrl(g_hPages[TAB_SERVER], g_font, L"EDIT", L"",
-                         ES_AUTOHSCROLL | WS_TABSTOP, 0,
-                         lx + inset, wf_sc(117, g_dpi), sw_in - inset * 2, eh, ID_SERVER_URL);
-
-    add_ctrl(g_hPages[TAB_SERVER], g_font_small, L"STATIC", L"CDN URL",
-             0, 0, lx, wf_sc(145, g_dpi), sw_in, wf_sc(16, g_dpi), 0);
-    g_hCdn = add_ctrl(g_hPages[TAB_SERVER], g_font, L"EDIT", L"",
-                      ES_AUTOHSCROLL | WS_TABSTOP, 0,
-                      lx + inset, wf_sc(166, g_dpi), sw_in - inset * 2, eh, ID_CDN_URL);
-
-    HWND hRfAcct = add_ctrl(g_hPages[TAB_SERVER], g_font_small_bold, L"BUTTON", L"Account / Save...",
-                            BS_OWNERDRAW | WS_TABSTOP, 0,
-                            lx + sw_in - wf_sc(126, g_dpi), wf_sc(233, g_dpi), wf_sc(126, g_dpi), wf_sc(30, g_dpi), ID_REFLIPPED_ACCT);
-    wf_attach_hover(hRfAcct, WF_BTN_SOFT_ACCENT);
-
-    g_hPortableCdn = add_ctrl(g_hPages[TAB_SERVER], g_font, L"BUTTON",
-                              L"Store game data next to WorldFlipper.exe (portable)",
-                              BS_AUTOCHECKBOX | WS_TABSTOP, 0,
-                              lx, wf_sc(321, g_dpi), sw_in, wf_sc(20, g_dpi), ID_PORTABLE_CDN);
-    add_ctrl(g_hPages[TAB_SERVER], g_font_small, L"STATIC",
-             L"Uses a folder junction in .\\asset_download instead of %APPDATA%.",
-             0, 0, lx + wf_sc(20, g_dpi), wf_sc(344, g_dpi), sw_in - wf_sc(20, g_dpi), wf_sc(18, g_dpi), 0);
-
-    /* ---------- Bottom Action Bar ---------- */
-    int fy = g_win_h - g_footer_h;
-    g_hFooterInfo = add_ctrl(g_hMain, g_font_small, L"STATIC", L"",
-                             SS_CENTERIMAGE | SS_ENDELLIPSIS, 0,
-                             g_sidebar_w + wf_sc(24, g_dpi), fy + wf_sc(18, g_dpi),
-                             pw - wf_sc(238, g_dpi), wf_sc(24, g_dpi), ID_FOOTER_INFO);
-
-    g_hQuit = add_ctrl(g_hMain, g_font, L"BUTTON", L"Quit",
-                       BS_OWNERDRAW | WS_TABSTOP, 0,
-                       g_win_w - wf_sc(206, g_dpi), fy + wf_sc(13, g_dpi),
-                       wf_sc(70, g_dpi), wf_sc(34, g_dpi), ID_QUIT);
-    wf_attach_hover(g_hQuit, WF_BTN_SECONDARY);
-
-    g_hLaunch = add_ctrl(g_hMain, g_font_bold, L"BUTTON", L"Launch Game",
-                         BS_OWNERDRAW | BS_DEFPUSHBUTTON | WS_TABSTOP, 0,
-                         g_win_w - wf_sc(128, g_dpi), fy + wf_sc(13, g_dpi),
-                         wf_sc(104, g_dpi), wf_sc(34, g_dpi), ID_LAUNCH);
-    wf_attach_hover(g_hLaunch, WF_BTN_PRIMARY);
+    /* ---------- Launch button and tab bar ---------- */
+    g_hLaunch = BTN(g_hMain, g_font_title, L"Launch Game", PAD - 3, PAGE_H, CARD_W + 6, 52, ID_LAUNCH, WF_BTN_PRIMARY);
+    g_hQuit = BTN(g_hMain, g_font, L"Quit", 0, FOOTER_Y, QUIT_W, WIN_H - FOOTER_Y, ID_QUIT, WF_BTN_SECONDARY);
+    int nav_w = (g_win_w - S(QUIT_W)) / NUM_TABS;
+    for (int i = 0; i < NUM_TABS; i++) {
+        g_hNav[i] = add_button(g_hMain, g_font, g_tab_names[i], g_win_w - nav_w * (NUM_TABS - i), S(FOOTER_Y), nav_w,
+                               g_win_h - S(FOOTER_Y), ID_NAV_BASE + i, WF_BTN_SECONDARY);
+    }
 
     /* Load saved values into controls */
     g_updating = 1;
@@ -1499,6 +1313,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     SendMessageW(g_hKb, BM_SETCHECK, cur_kb ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_hHud, BM_SETCHECK, cur_hud ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_hPortableCdn, BM_SETCHECK, cur_portable_cdn ? BST_CHECKED : BST_UNCHECKED, 0);
+    update_dark_mode_button();
     set_current_mode(g_cur_mode);
     set_wh_edits(g_cur_w, g_cur_h);
 
@@ -1534,9 +1349,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     if (g_font_small) DeleteObject(g_font_small);
     if (g_font_small_bold) DeleteObject(g_font_small_bold);
     if (g_font_title) DeleteObject(g_font_title);
-    if (g_font_brand) DeleteObject(g_font_brand);
-    if (g_br_bg) DeleteObject(g_br_bg);
-    if (g_br_card) DeleteObject(g_br_card);
-    if (g_br_footer) DeleteObject(g_br_footer);
+    wf_skin_free();
     return 0;
 }

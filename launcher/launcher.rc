@@ -3,6 +3,10 @@
 #endif
 1 24 "launcher.manifest"
 
+/* The game's menu font (SIL Open Font License, see fonts/OFL.txt) */
+10 RCDATA "fonts/Poppins-Regular.ttf"
+11 RCDATA "fonts/Poppins-SemiBold.ttf"
+
 1 VERSIONINFO
 FILEVERSION     0,0,81,0
 PRODUCTVERSION  0,0,81,0
