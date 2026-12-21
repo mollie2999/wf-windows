@@ -129,12 +129,20 @@ def story_cell(px):
     return px
 
 
+def frame(px):
+    """White frames go dark; the dark hairline that separates them from the portrait stays dark."""
+    w = np.clip((lum(px) - 0x70) / 0x30, 0, 1)[..., None]
+    px[..., :3] = invert(px.copy())[..., :3] * w + px[..., :3] * (1 - w)
+    return px
+
+
 def keep(px):
     return px
 
 
 GEAR = flat(0x34373F)  # layouts tint these with ~0xEAEAEA
 # (regex on sprite name without its "scene/<x>/sprite_sheet[_lang]/" prefix, transform); first match wins
+# Only UI surfaces and ink belong here. Illustrations, mascots and item art keep their own colours.
 GENERAL = [
     (r"scene/general/animation/", keep),
     (r"white_check$", flat(0x0B0C0F)),  # checkered veil behind dialogs
@@ -155,7 +163,7 @@ GENERAL = [
     (r"bg-assets/", invert),
     (r"border_box-assets/border_box_(fafafa|eaeaea|ffffff|transparent_(dddddd|333333)|4_)", invert),
     (r"circle-assets/color(fafafa|c9c9c9|000000_radius71)|circle_radius_fafafa", invert),
-    (r"component-assets/(check_box_off|party_group_tab|progress_stepper_background_inactive|switch_button_(locked|bg_locked)|slider_track_off)", invert),
+    (r"component-assets/(check_box_off_blank|party_group_tab|progress_stepper_background_inactive|switch_button_(locked|bg_locked)|slider_track_off)", invert),
     (r"fade-assets/(colorfafafa_left|shadow_white)", flat(0x121316)),
     (r"thumbnail-assets/hollow|outside_bg_float_fafafa|general_base_inner_box|general_bg_sub|bg0101", card_shaded),
     (r"fake_alpha_mask_fafafa|frame-assets/|gauge-assets/home_name_bg", invert),
@@ -168,7 +176,10 @@ GENERAL = [
     (r"list_cell-assets/quest_select_story_bg_", story_cell),
     (r"quest_bg_panel|loading_bg_panel|tile-assets/", invert),
     (r"special_button-assets/(character_top_button_base|contents_guide_toast|home_feature_banner_bg|home_stage_node_(balloon|cover)|main_quest_guide_icon_background_home|shop_special_pack_gacha_rate|slope_button$|top_side_button_background)", invert),
-    (r"thumbnail-assets/(\w*frame\w*|hollow\w*|item_number_background|item_empty|item_short_empty|item_white|item_short_white|party_\w*(tone|background|empty)\w*|\w*element_background\w*|news_tile_bg|character_list_pattern)", invert),
+    (r"thumbnail-assets/(item_white|item_short_white|party_empty_plus)", keep),  # sit with uncoloured art
+    (r"thumbnail-assets/(character_list|party)_\w*frame(?!\w*overlay)", frame),
+    (r"vector_icon_color-assets/(ex_boost_empty|main_character_not_set|sub_progress_check_off)", invert),
+    (r"thumbnail-assets/(\w*frame\w*|hollow\w*|item_number_background|item_empty|item_short_empty|party_\w*(tone|background|empty)\w*|\w*element_background\w*|news_tile_bg|character_list_pattern)", invert),
     (r"vector_icon_color-assets/(arrow_|plus|minus|copy_|emotion|\w*_inactive|\w*disabled?)", ink),
     (r"pixelart-assets/background_town_hall", night),
 ]
@@ -176,18 +187,19 @@ SHEETS = {
     "general/sprite_sheet": GENERAL,
     "general/sprite_sheet_lang": GENERAL,
     "general/sprite_sheet_minimal": GENERAL,
-    "chapter_select/sprite_sheet": [(r"(top|bottom)_line|light_gradation", invert)],
-    "character/sprite_sheet": [(r"background", night)],
-    "login_bonus/sprite_sheet": [(r"light_dialog_header|week_balloon_frame|period_bg|next_thumbnail_box", invert)],
+    "chapter_select/sprite_sheet": [(r"(top|bottom)_line|light_gradation|_not_selected", invert)],
+    "character/sprite_sheet": [(r"background", night), (r"-assets/(status_frame|type_label_bg|leader_attack_bg)", invert)],
+    "login_bonus/sprite_sheet": [(r"week_balloon_frame|period_bg|next_thumbnail_box", invert)],
     "player_profile/sprite_sheet": [(r"player_profile-assets/background|player_profile_share-assets/frame", flip_lightness),
                                     (r"profile_background|\w+_count_label", invert)],
     "stage_select/sprite_sheet": [(r"main_quest_guide_icon_background", invert), (r"radial_fade", flat(0x121316))],
+    # The other headers are illustrations; this one is a blurred backdrop under the letter tabs.
+    "encyclopedia/sprite_sheet": [(r"keyword_list_all_header_background", night)],
     "town/sprite_sheet": [(r"\.gen/town_balloon/|character_(background_decoration|border)", invert)],
-    "encyclopedia/sprite_sheet": [(r"_background$|_bg$", night)],
 }
 
 # Layouts tint plain white sprites; those surfaces follow the theme too.
-TINTABLE = re.compile(r"(bg-assets/colorffffff(_round\d+)?$|general_fill_ffffff|label-assets/|general_dot_gradation|water_mark|circle-assets/colorffffff)")
+TINTABLE = re.compile(r"(bg-assets/colorffffff(_round\d+)?$|general_fill_ffffff|label-assets/|general_dot_gradation|water_mark|general_btnmask_base|circle-assets/colorffffff)")
 INK_LABEL = 0x3A3D45
 
 
@@ -392,8 +404,8 @@ def tint(c, path):
         return INK_LABEL
     if min(r, g, b) < 0xA0:
         return c
-    if "label-assets/" in path and r == 255:
-        return c  # label tinted at runtime
+    if ("label-assets/" in path or "btnmask" in path) and r == 255:
+        return c  # tinted at runtime, or a mask
     m = [int(np.interp((r + g + b) / 3, RAMP_L, RAMP[:, i])) for i in range(3)]
     return m[0] << 16 | m[1] << 8 | m[2]
 

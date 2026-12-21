@@ -2118,6 +2118,15 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     rec["lc"] = max(rec["lc"], 14)
     rec["ms"] = max(rec["ms"], 12)
 
+    # Flipperpedia "Notes" card (#65881): a white sprite created in code, so tint it when dark.
+    rec_nt = ctx.body_by_mid[65881]
+    pat_nt = bytes.fromhex("80 e3 27 80 e3 27 d5")  # card = Image(getImage(".../colorffffff_round32"))
+    pos_nt = find_pattern(rec_nt["code"], pat_nt, "#65881 notes card") + len(pat_nt)
+    a_nt = Asm(ctx)
+    a_nt.getlocal(1).pushthemed(0xFFFFFF, DARK_CARD).setproperty(139)  # color
+    rec_nt["code"] = splice_and_relocate(rec_nt["code"], pos_nt, 0, a_nt.build())
+    parse_instructions(rec_nt["code"])
+
     if any_beads:
         # Reflipped any-beads-* patches for Megaflipped: spend free beads (free first)
         # on paid-only draws, bundles, and special exchange / Start Dash ticket dialogs.
