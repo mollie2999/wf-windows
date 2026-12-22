@@ -329,9 +329,10 @@ def deflate(b):
 
 
 class Source:
-    """Vanilla game files: launcher backups first, then bundle.zip, then the installed assets."""
+    """Vanilla game files: bundle.zip first, then launcher backups, then the installed assets."""
     def __init__(s, game, store):
-        s.backup = os.path.join(game, "mods", ".backup", "files")
+        s.backups = [os.path.join(os.path.dirname(os.path.abspath(store)), "mods_backup", "files", "production"),
+                     os.path.join(game, "mods", ".backup", "files", "production")]
         s.dl = os.path.join(store, "asset_download", "production---latest", "download", "production")
         s.asset = os.path.join(store, "asset", "production")
         s.zip = zipfile.ZipFile(os.path.join(game, "bundle.zip"))
@@ -339,11 +340,11 @@ class Source:
 
     def get(s, bucket, h):
         rel = f"{bucket}/{h}"
-        for base in (os.path.join(s.backup, "production"),):
-            if os.path.isfile(p := os.path.join(base, rel)):
-                return open(p, "rb").read()
         if n := s.names.get("production/" + rel):
             return s.zip.read(n)
+        for base in s.backups:
+            if os.path.isfile(p := os.path.join(base, rel)):
+                return open(p, "rb").read()
         root = s.asset if "bundle" in bucket else s.dl
         if os.path.isfile(p := os.path.join(root, rel)):
             return open(p, "rb").read()

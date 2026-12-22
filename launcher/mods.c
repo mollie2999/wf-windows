@@ -97,9 +97,16 @@ typedef struct {
 static wchar_t g_exe_dir[MAX_PATH];
 static wchar_t g_mods_dir[MAX_PATH + 32];
 static wchar_t g_cfg_path[MAX_PATH + 64];
-static wchar_t g_bak_dir[MAX_PATH + 64];
-static wchar_t g_bak_files[MAX_PATH + 80];
-static wchar_t g_bak_manifest[MAX_PATH + 96];
+
+/* Originals of the files mods replaced, plus what is applied (applied.cfg). They are stored with the
+ * game data they belong to: one exe can be run by several Windows users or Wine prefixes, and each
+ * has its own copy of the data. */
+typedef struct {
+    wchar_t dir[MAX_PATH + 64];
+    wchar_t files[MAX_PATH + 80];
+    wchar_t manifest[MAX_PATH + 96];
+    wchar_t cfg[MAX_PATH + 96];
+} backup_t;
 
 static const char *const g_prod_buckets[] = {
     "upload",
@@ -586,6 +593,63 @@ static void mod_meta_free(mod_meta_t *m) {
     free(m->applied_base); m->applied_base = NULL;
 }
 
+/* portable_cdn: the data is next to the exe, and so is its backup. */
+static void backup_locate(int portable_cdn, backup_t *b) {
+    wchar_t appdata[MAX_PATH] = {0};
+    if (!portable_cdn && SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, appdata) == S_OK && appdata[0]) {
+        swprintf(b->dir, sizeof(b->dir) / sizeof(wchar_t), L"%ls\\com.kakaogames.wdfp\\mods_backup", appdata);
+    } else {
+        swprintf(b->dir, sizeof(b->dir) / sizeof(wchar_t), L"%ls\\.backup", g_mods_dir);
+    }
+    swprintf(b->files, sizeof(b->files) / sizeof(wchar_t), L"%ls\\files", b->dir);
+    swprintf(b->manifest, sizeof(b->manifest) / sizeof(wchar_t), L"%ls\\manifest.txt", b->dir);
+    swprintf(b->cfg, sizeof(b->cfg) / sizeof(wchar_t), L"%ls\\applied.cfg", b->dir);
+}
+
+void mods_backup_files_dir(int portable_cdn, wchar_t *out, size_t cap) {
+    backup_t b;
+    backup_locate(portable_cdn, &b);
+    swprintf(out, cap, L"%ls", b.files);
+}
+
+/* The backup of the other data location, left there when the user switched. 0 if there is none. */
+static int backup_other(int portable_cdn, backup_t *b) {
+    backup_t own;
+    backup_locate(portable_cdn, &own);
+    backup_locate(!portable_cdn, b);
+    return _wcsicmp(own.dir, b->dir) != 0 && file_exists_w(b->manifest);
+}
+
+static void load_meta(const wchar_t *cfg_path, mod_meta_t *meta) {
+    memset(meta, 0, sizeof(*meta));
+    char *cfg = NULL;
+    if (!read_file_all_utf8(cfg_path, &cfg, NULL) || !cfg) return;
+    for (char *line = strtok(cfg, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+        wchar_t **dst = NULL;
+        if (strncmp(line, "applied_sig=", 12) == 0) dst = &meta->applied_sig;
+        else if (strncmp(line, "applied_dir=", 12) == 0) dst = &meta->applied_dir;
+        else if (strncmp(line, "applied_base=", 13) == 0) dst = &meta->applied_base;
+        if (dst) { free(*dst); *dst = utf8_to_wide_dup(strchr(line, '=') + 1); }
+    }
+    free(cfg);
+}
+
+static int save_meta(const backup_t *b, const wchar_t *sig, const wchar_t *dir, const wchar_t *base) {
+    char *s = wide_to_utf8_dup(sig), *d = wide_to_utf8_dup(dir), *v = wide_to_utf8_dup(base);
+    int ok = 0;
+    if (s && d && v) {
+        size_t cap = strlen(s) + strlen(d) + strlen(v) + 64;
+        char *buf = (char *)malloc(cap);
+        if (buf) {
+            int n = snprintf(buf, cap, "applied_sig=%s\napplied_dir=%s\napplied_base=%s\n", s, d, v);
+            ok = write_file_all_utf8(b->cfg, buf, (size_t)n);
+            free(buf);
+        }
+    }
+    free(s); free(d); free(v);
+    return ok;
+}
+
 static void resolve_download_dir(int portable_cdn, wchar_t *out, size_t cap) {
     if (portable_cdn) {
         swprintf(out, cap, L"%ls\\asset_download\\production---latest\\download", g_exe_dir);
@@ -647,11 +711,10 @@ void mods_read_base_version(const wchar_t *download_dir, wchar_t *out, size_t ca
     free(info_path);
 }
 
-static void load_mods_state(mod_list_t *list, mod_meta_t *meta, int count_assets) {
-    if (list) memset(list, 0, sizeof(*list));
-    if (meta) memset(meta, 0, sizeof(*meta));
+static void load_mods_state(mod_list_t *list, int count_assets) {
+    memset(list, 0, sizeof(*list));
 
-    /* 1. Read saved order, enabled flags, and applied metadata from mods.cfg */
+    /* 1. Read saved order and enabled flags from mods.cfg */
     char *cfg = NULL;
     if (read_file_all_utf8(g_cfg_path, &cfg, NULL) && cfg) {
         char *line = cfg;
@@ -659,13 +722,7 @@ static void load_mods_state(mod_list_t *list, mod_meta_t *meta, int count_assets
             char *eol = strpbrk(line, "\r\n");
             if (eol) *eol = '\0';
             if (line[0] != '\0' && line[0] != '#') {
-                if (strncmp(line, "applied_sig=", 12) == 0) {
-                    if (meta) { free(meta->applied_sig); meta->applied_sig = utf8_to_wide_dup(line + 12); }
-                } else if (strncmp(line, "applied_dir=", 12) == 0) {
-                    if (meta) { free(meta->applied_dir); meta->applied_dir = utf8_to_wide_dup(line + 12); }
-                } else if (strncmp(line, "applied_base=", 13) == 0) {
-                    if (meta) { free(meta->applied_base); meta->applied_base = utf8_to_wide_dup(line + 13); }
-                } else if (list && (line[0] == '0' || line[0] == '1') && line[1] == '|') {
+                if ((line[0] == '0' || line[0] == '1') && line[1] == '|') {
                     wchar_t *name_w = utf8_to_wide_dup(line + 2);
                     if (name_w && name_w[0] && wcslen(name_w) < 260) {
                         wchar_t *zp = join_path_w(g_mods_dir, name_w);
@@ -692,8 +749,6 @@ static void load_mods_state(mod_list_t *list, mod_meta_t *meta, int count_assets
         }
         free(cfg);
     }
-
-    if (!list) return;
 
     /* 2. Discover any new *.zip files placed directly into mods\ (enabled by default). */
     wchar_t pat[MAX_PATH + 48];
@@ -732,7 +787,7 @@ static void load_mods_state(mod_list_t *list, mod_meta_t *meta, int count_assets
     }
 }
 
-static int save_mods_state(const mod_list_t *list, const mod_meta_t *meta) {
+static int save_mods_state(const mod_list_t *list) {
     ensure_dir_recursive_w(g_mods_dir);
     size_t cap = 512 + (list ? list->count * 512 : 0);
     char *buf = (char *)malloc(cap);
@@ -741,18 +796,6 @@ static int save_mods_state(const mod_list_t *list, const mod_meta_t *meta) {
 
     len += (size_t)snprintf(buf + len, cap - len,
                             "# World Flipper Launcher mod order (top = first, bottom = highest priority)\n");
-    if (meta && meta->applied_sig && meta->applied_sig[0]) {
-        char *s = wide_to_utf8_dup(meta->applied_sig);
-        if (s) { len += (size_t)snprintf(buf + len, cap - len, "applied_sig=%s\n", s); free(s); }
-    }
-    if (meta && meta->applied_dir && meta->applied_dir[0]) {
-        char *s = wide_to_utf8_dup(meta->applied_dir);
-        if (s) { len += (size_t)snprintf(buf + len, cap - len, "applied_dir=%s\n", s); free(s); }
-    }
-    if (meta && meta->applied_base && meta->applied_base[0]) {
-        char *s = wide_to_utf8_dup(meta->applied_base);
-        if (s) { len += (size_t)snprintf(buf + len, cap - len, "applied_base=%s\n", s); free(s); }
-    }
     if (list) {
         for (size_t i = 0; i < list->count; i++) {
             char *n = wide_to_utf8_dup(list->items[i].name);
@@ -799,68 +842,103 @@ static void compute_target_sig(const mod_list_t *list, const wchar_t *download_d
 }
 
 /* Was `path` written more than a minute after mods were applied, i.e. by a game update? */
-static int updated_since_apply(const wchar_t *path) {
+static int updated_since_apply(const backup_t *b, const wchar_t *path) {
     WIN32_FILE_ATTRIBUTE_DATA f, m;
     if (!GetFileAttributesExW(path, GetFileExInfoStandard, &f) ||
-        !GetFileAttributesExW(g_bak_manifest, GetFileExInfoStandard, &m)) return 0;
+        !GetFileAttributesExW(b->manifest, GetFileExInfoStandard, &m)) return 0;
     uint64_t ft = (uint64_t)f.ftLastWriteTime.dwHighDateTime << 32 | f.ftLastWriteTime.dwLowDateTime;
     uint64_t mt = (uint64_t)m.ftLastWriteTime.dwHighDateTime << 32 | m.ftLastWriteTime.dwLowDateTime;
     return ft > mt + 600000000ULL;
 }
 
-/* keep_updated: the game data changed since; leave files the update replaced alone. */
-static void restore_backup_files(const wchar_t *target_dir, const wchar_t *asset_dir, int keep_updated) {
+/* Writes the original of a bundle file from the game's own bundle.zip. */
+static int restore_from_bundle(mz_zip_archive *zip, const char *rel, const wchar_t *dst) {
+    char name[1024];
+    snprintf(name, sizeof(name), "%s", rel);
+    for (char *c = name; *c; c++) if (*c == '\\') *c = '/';
+    int idx = mz_zip_reader_locate_file(zip, name, NULL, 0);
+    size_t size = 0;
+    void *data = idx >= 0 ? mz_zip_reader_extract_to_heap(zip, (mz_uint)idx, &size, 0) : NULL;
+    if (!data) return 0;
+    ensure_parent_dir_w(dst);
+    SetFileAttributesW(dst, FILE_ATTRIBUTE_NORMAL);
+    HANDLE h = CreateFileW(dst, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD nw = 0;
+    int ok = h != INVALID_HANDLE_VALUE && WriteFile(h, data, (DWORD)size, &nw, NULL) && nw == size;
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    mz_free(data);
+    return ok;
+}
+
+/* keep_updated: the game data changed since; leave files the update replaced alone.
+ * Bundle files come from bundle.zip rather than the backup: sprite sheets only work with the atlas
+ * tables of the same bundle version, and a backup may predate a reinstall. */
+static void restore_backup_files(const backup_t *b, const wchar_t *target_dir, const wchar_t *asset_dir, int keep_updated) {
     char *manifest = NULL;
     /* Older launchers put bundle files next to the exe in portable mode; undo them there. */
     wchar_t old_asset[MAX_PATH + 16];
     swprintf(old_asset, sizeof(old_asset) / sizeof(wchar_t), L"%ls\\asset", g_exe_dir);
     size_t exe_len = wcslen(g_exe_dir);
     int in_exe_dir = target_dir && _wcsnicmp(target_dir, g_exe_dir, exe_len) == 0 && target_dir[exe_len] == L'\\';
-    if (read_file_all_utf8(g_bak_manifest, &manifest, NULL) && manifest && target_dir) {
+
+    wchar_t *bundle_path = join_path_w(g_exe_dir, L"bundle.zip");
+    HANDLE hZip = bundle_path ? CreateFileW(bundle_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
+                              : INVALID_HANDLE_VALUE;
+    free(bundle_path);
+    LARGE_INTEGER fsz = {0};
+    mod_zip_read_ctx_t rctx = { hZip, 0 };
+    mz_zip_archive zip;
+    memset(&zip, 0, sizeof(zip));
+    int have_zip = 0;
+    if (hZip != INVALID_HANDLE_VALUE && GetFileSizeEx(hZip, &fsz) && fsz.QuadPart > 0) {
+        rctx.file_size = (mz_uint64)fsz.QuadPart;
+        zip.m_pRead = mod_zip_read;
+        zip.m_pIO_opaque = &rctx;
+        have_zip = mz_zip_reader_init(&zip, rctx.file_size, 0) != 0;
+    }
+
+    if (read_file_all_utf8(b->manifest, &manifest, NULL) && manifest && target_dir) {
         if (in_exe_dir && strncmp(manifest, "ASSET|", 6) != 0) asset_dir = old_asset;
-        char *line = manifest;
-        while (*line) {
-            char *eol = strpbrk(line, "\r\n");
-            if (eol) *eol = '\0';
-            if (strncmp(line, "BAK|", 4) == 0 && line[4]) {
-                wchar_t *rel_w = utf8_to_wide_dup(line + 4);
-                if (rel_w) {
-                    const wchar_t *base = (asset_dir && is_bundle_rel_w(rel_w)) ? asset_dir : target_dir;
-                    if (dir_exists_w(base)) {
-                        wchar_t *src = join_path_w(g_bak_files, rel_w);
-                        wchar_t *dst = join_path_w(base, rel_w);
-                        if (src && dst && file_exists_w(src) && !(keep_updated && updated_since_apply(dst))) {
-                            ensure_parent_dir_w(dst);
-                            SetFileAttributesW(dst, FILE_ATTRIBUTE_NORMAL);
-                            CopyFileW(src, dst, FALSE);
-                        }
-                        free(src);
-                        free(dst);
-                    }
-                    free(rel_w);
-                }
-            } else if (strncmp(line, "NEW|", 4) == 0 && line[4]) {
-                wchar_t *rel_w = utf8_to_wide_dup(line + 4);
-                if (rel_w) {
-                    const wchar_t *base = (asset_dir && is_bundle_rel_w(rel_w)) ? asset_dir : target_dir;
-                    if (dir_exists_w(base)) {
-                        wchar_t *dst = join_path_w(base, rel_w);
-                        if (dst && file_exists_w(dst) && !(keep_updated && updated_since_apply(dst))) {
-                            SetFileAttributesW(dst, FILE_ATTRIBUTE_NORMAL);
-                            DeleteFileW(dst);
-                        }
-                        free(dst);
-                    }
-                    free(rel_w);
+        for (char *line = strtok(manifest, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+            int is_new = strncmp(line, "NEW|", 4) == 0;
+            if ((!is_new && strncmp(line, "BAK|", 4) != 0) || !line[4]) continue;
+            wchar_t *rel_w = utf8_to_wide_dup(line + 4);
+            if (!rel_w) continue;
+            int is_bundle = asset_dir && is_bundle_rel_w(rel_w);
+            const wchar_t *base = is_bundle ? asset_dir : target_dir;
+            wchar_t *src = join_path_w(b->files, rel_w);
+            wchar_t *dst = join_path_w(base, rel_w);
+            if (src && dst && dir_exists_w(base) && !(keep_updated && updated_since_apply(b, dst)) &&
+                !(is_bundle && have_zip && restore_from_bundle(&zip, line + 4, dst))) {
+                if (is_new) {
+                    SetFileAttributesW(dst, FILE_ATTRIBUTE_NORMAL);
+                    DeleteFileW(dst);
+                } else if (file_exists_w(src)) {
+                    ensure_parent_dir_w(dst);
+                    SetFileAttributesW(dst, FILE_ATTRIBUTE_NORMAL);
+                    CopyFileW(src, dst, FALSE);
                 }
             }
-            if (!eol) break;
-            line = eol + 1;
-            while (*line == '\r' || *line == '\n') line++;
+            free(src);
+            free(dst);
+            free(rel_w);
         }
     }
     free(manifest);
-    delete_tree_w(g_bak_dir);
+    if (have_zip) mz_zip_reader_end(&zip);
+    if (hZip != INVALID_HANDLE_VALUE) CloseHandle(hZip);
+    delete_tree_w(b->dir);
+}
+
+/* Puts the originals back where this backup was made, and removes it. */
+static void undo_backup(const backup_t *b, const wchar_t *asset_dir) {
+    mod_meta_t meta;
+    wchar_t base_ver[128] = {0};
+    load_meta(b->cfg, &meta);
+    if (meta.applied_dir) mods_read_base_version(meta.applied_dir, base_ver, sizeof(base_ver) / sizeof(wchar_t));
+    int same_base = !base_ver[0] || !meta.applied_base || !meta.applied_base[0] || wcscmp(meta.applied_base, base_ver) == 0;
+    restore_backup_files(b, meta.applied_dir, asset_dir, !same_base);
+    mod_meta_free(&meta);
 }
 
 static void append_manifest_line(HANDLE hManifest, const char *kind, const char *rel_utf8) {
@@ -877,6 +955,7 @@ static int extract_mod_zip_with_backup(
     const wchar_t *zip_path,
     const wchar_t *download_dir,
     const wchar_t *asset_dir,
+    const backup_t *bak,
     str_set_t *backed_up,
     HANDLE hManifest,
     wchar_t *out_err,
@@ -925,7 +1004,7 @@ static int extract_mod_zip_with_backup(
         if (ins < 0) { free(dst); free(rel_w); ok = 0; swprintf(out_err, err_cap, L"Out of memory."); break; }
         if (ins == 1) {
             if (file_exists_w(dst)) {
-                wchar_t *bak_dst = join_path_w(g_bak_files, rel_w);
+                wchar_t *bak_dst = join_path_w(bak->files, rel_w);
                 if (!bak_dst || !ensure_parent_dir_w(bak_dst) || !CopyFileW(dst, bak_dst, FALSE)) {
                     free(bak_dst); free(dst); free(rel_w);
                     ok = 0;
@@ -978,18 +1057,21 @@ void mods_init(const wchar_t *exe_dir) {
     g_exe_dir[MAX_PATH - 1] = L'\0';
     swprintf(g_mods_dir, sizeof(g_mods_dir) / sizeof(wchar_t), L"%ls\\mods", g_exe_dir);
     swprintf(g_cfg_path, sizeof(g_cfg_path) / sizeof(wchar_t), L"%ls\\mods.cfg", g_mods_dir);
-    swprintf(g_bak_dir, sizeof(g_bak_dir) / sizeof(wchar_t), L"%ls\\.backup", g_mods_dir);
-    swprintf(g_bak_files, sizeof(g_bak_files) / sizeof(wchar_t), L"%ls\\files", g_bak_dir);
-    swprintf(g_bak_manifest, sizeof(g_bak_manifest) / sizeof(wchar_t), L"%ls\\manifest.txt", g_bak_dir);
+
+    /* Older launchers kept the applied state in mods.cfg */
+    backup_t b;
+    backup_locate(1, &b);
+    if (file_exists_w(b.manifest) && !file_exists_w(b.cfg)) {
+        mod_meta_t m;
+        load_meta(g_cfg_path, &m);
+        if (m.applied_dir) save_meta(&b, m.applied_sig ? m.applied_sig : L"none", m.applied_dir, m.applied_base ? m.applied_base : L"");
+        mod_meta_free(&m);
+    }
 }
 
 int mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, int *out_deferred) {
     if (out_err && err_cap) out_err[0] = L'\0';
     if (out_deferred) *out_deferred = 0;
-
-    mod_list_t list;
-    mod_meta_t meta;
-    load_mods_state(&list, &meta, 0);
 
     wchar_t download_dir[MAX_PATH + 128];
     resolve_download_dir(portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
@@ -997,93 +1079,80 @@ int mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, int
     resolve_asset_dir(asset_dir, sizeof(asset_dir) / sizeof(wchar_t));
     wchar_t prod_dir[MAX_PATH + 160];
     swprintf(prod_dir, sizeof(prod_dir) / sizeof(wchar_t), L"%ls\\production", download_dir);
-
     wchar_t base_ver[128];
     mods_read_base_version(download_dir, base_ver, sizeof(base_ver) / sizeof(wchar_t));
 
+    backup_t bak, other;
+    backup_locate(portable_cdn, &bak);
+    int undone = backup_other(portable_cdn, &other);
+    if (undone) undo_backup(&other, asset_dir);
+
+    mod_list_t list;
+    load_mods_state(&list, 0);
     int enabled_count = 0;
     for (size_t i = 0; i < list.count; i++) {
         if (list.items[i].enabled) enabled_count++;
     }
 
-    int has_backup = file_exists_w(g_bak_manifest);
-    if (enabled_count == 0 && !has_backup) {
-        mod_list_free(&list);
+    if (file_exists_w(bak.manifest)) {
+        wchar_t target_sig[64];
+        mod_meta_t meta;
+        compute_target_sig(&list, download_dir, base_ver, target_sig, sizeof(target_sig) / sizeof(wchar_t));
+        load_meta(bak.cfg, &meta);
+        /* `undone` may have reverted bundle files, which both locations share */
+        int current = !undone && meta.applied_sig && wcscmp(meta.applied_sig, target_sig) == 0 &&
+                      meta.applied_dir && _wcsicmp(meta.applied_dir, download_dir) == 0;
         mod_meta_free(&meta);
-        return 1;
-    }
-
-    wchar_t target_sig[64];
-    compute_target_sig(&list, download_dir, base_ver, target_sig, sizeof(target_sig) / sizeof(wchar_t));
-
-    if (meta.applied_sig && wcscmp(meta.applied_sig, target_sig) == 0 &&
-        meta.applied_dir && _wcsicmp(meta.applied_dir, download_dir) == 0 &&
-        (enabled_count == 0 || has_backup)) {
-        mod_list_free(&list);
-        mod_meta_free(&meta);
-        return 1;
-    }
-
-    /* Restore previously modified files before re-applying. */
-    if (has_backup) {
-        int same_dir = (meta.applied_dir && _wcsicmp(meta.applied_dir, download_dir) == 0);
-        int same_base = (!base_ver[0] || !meta.applied_base || !meta.applied_base[0] ||
-                         wcscmp(meta.applied_base, base_ver) == 0);
-        restore_backup_files(same_dir ? download_dir : meta.applied_dir, asset_dir, !same_base);
+        if (current) {
+            mod_list_free(&list);
+            return 1;
+        }
+        /* Restore previously modified files before re-applying. */
+        undo_backup(&bak, asset_dir);
     }
 
     if (enabled_count == 0) {
-        free(meta.applied_sig); meta.applied_sig = wcsdup_s(L"none");
-        free(meta.applied_dir); meta.applied_dir = wcsdup_s(download_dir);
-        free(meta.applied_base); meta.applied_base = wcsdup_s(base_ver);
-        save_mods_state(&list, &meta);
+        save_mods_state(&list);
         mod_list_free(&list);
-        mod_meta_free(&meta);
         return 1;
     }
 
     if (!dir_exists_w(prod_dir)) {
         if (out_deferred) *out_deferred = 1;
-        free(meta.applied_sig); meta.applied_sig = wcsdup_s(L"pending");
-        free(meta.applied_dir); meta.applied_dir = wcsdup_s(download_dir);
-        free(meta.applied_base); meta.applied_base = wcsdup_s(base_ver);
-        save_mods_state(&list, &meta);
+        save_mods_state(&list);
         mod_list_free(&list);
-        mod_meta_free(&meta);
         return 1;
     }
 
-    if (!ensure_dir_recursive_w(g_bak_files)) {
+    if (!ensure_dir_recursive_w(bak.files)) {
         if (out_err && err_cap) swprintf(out_err, err_cap, L"Failed to create mods backup folder.");
         mod_list_free(&list);
-        mod_meta_free(&meta);
         return 0;
     }
 
-    HANDLE hManifest = CreateFileW(g_bak_manifest, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE hManifest = CreateFileW(bak.manifest, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hManifest == INVALID_HANDLE_VALUE) {
         if (out_err && err_cap) swprintf(out_err, err_cap, L"Failed to create mods backup manifest.");
         mod_list_free(&list);
-        mod_meta_free(&meta);
         return 0;
     }
 
     append_manifest_line(hManifest, "ASSET", "appdata"); /* where bundle files went, see restore_backup_files */
 
+    /* Saved first, so an interrupted apply can still be undone. */
     str_set_t backed_up = {0};
-    int ok = 1;
-    for (size_t i = 0; i < list.count; i++) {
+    int ok = save_meta(&bak, L"pending", download_dir, base_ver);
+    if (!ok && out_err && err_cap) swprintf(out_err, err_cap, L"Failed to save the applied mods state.");
+    for (size_t i = 0; ok && i < list.count; i++) {
         if (!list.items[i].enabled) continue;
         wchar_t *zp = join_path_w(g_mods_dir, list.items[i].name);
         if (!zp) { ok = 0; break; }
         wchar_t err[512] = {0};
-        if (!extract_mod_zip_with_backup(zp, download_dir, asset_dir, &backed_up, hManifest, err, 512)) {
+        if (!extract_mod_zip_with_backup(zp, download_dir, asset_dir, &bak, &backed_up, hManifest, err, 512)) {
             if (out_err && err_cap) {
                 swprintf(out_err, err_cap, L"%ls:\n%ls", list.items[i].name, err);
             }
-            free(zp);
             ok = 0;
-            break;
         }
         free(zp);
     }
@@ -1091,48 +1160,42 @@ int mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, int
     CloseHandle(hManifest);
     str_set_free(&backed_up);
 
-    if (!ok) {
-        restore_backup_files(download_dir, asset_dir, 0);
-        free(meta.applied_sig); meta.applied_sig = wcsdup_s(L"none");
-        save_mods_state(&list, &meta);
-        mod_list_free(&list);
-        mod_meta_free(&meta);
-        return 0;
+    if (ok) {
+        wchar_t target_sig[64];
+        compute_target_sig(&list, download_dir, base_ver, target_sig, sizeof(target_sig) / sizeof(wchar_t));
+        save_meta(&bak, target_sig, download_dir, base_ver);
+    } else {
+        restore_backup_files(&bak, download_dir, asset_dir, 0);
     }
-
-    free(meta.applied_sig); meta.applied_sig = wcsdup_s(target_sig);
-    free(meta.applied_dir); meta.applied_dir = wcsdup_s(download_dir);
-    free(meta.applied_base); meta.applied_base = wcsdup_s(base_ver);
-    save_mods_state(&list, &meta);
+    save_mods_state(&list);
     mod_list_free(&list);
-    mod_meta_free(&meta);
-    return 1;
+    return ok;
 }
 
 void mods_undo_outdated(int portable_cdn) {
-    mod_list_t list;
-    mod_meta_t meta;
+    backup_t bak;
     wchar_t download_dir[MAX_PATH + 128], asset_dir[MAX_PATH + 128], base_ver[128];
-    load_mods_state(&list, &meta, 0);
-    resolve_download_dir(portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
     resolve_asset_dir(asset_dir, sizeof(asset_dir) / sizeof(wchar_t));
+    int undone = backup_other(portable_cdn, &bak);
+    if (undone) undo_backup(&bak, asset_dir);
+
+    backup_locate(portable_cdn, &bak);
+    if (!file_exists_w(bak.manifest)) return;
+    mod_meta_t meta;
+    load_meta(bak.cfg, &meta);
+    resolve_download_dir(portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
     mods_read_base_version(download_dir, base_ver, sizeof(base_ver) / sizeof(wchar_t));
-    if (file_exists_w(g_bak_manifest) && meta.applied_dir && _wcsicmp(meta.applied_dir, download_dir) == 0 &&
-        base_ver[0] && meta.applied_base && meta.applied_base[0] && wcscmp(meta.applied_base, base_ver) != 0) {
-        restore_backup_files(download_dir, asset_dir, 1);
-        free(meta.applied_sig); meta.applied_sig = wcsdup_s(L"none");
-        free(meta.applied_base); meta.applied_base = wcsdup_s(base_ver);
-        save_mods_state(&list, &meta);
+    if (undone || !meta.applied_dir || _wcsicmp(meta.applied_dir, download_dir) != 0 ||
+        (base_ver[0] && meta.applied_base && meta.applied_base[0] && wcscmp(meta.applied_base, base_ver) != 0)) {
+        undo_backup(&bak, asset_dir);
     }
-    mod_list_free(&list);
     mod_meta_free(&meta);
 }
 
 int mods_set_enabled_by_name(const wchar_t *zip_name, int enabled) {
     if (!zip_name || !zip_name[0]) return 0;
     mod_list_t list;
-    mod_meta_t meta;
-    load_mods_state(&list, &meta, 0);
+    load_mods_state(&list, 0);
     int found = 0;
     for (size_t i = 0; i < list.count; i++) {
         if (_wcsicmp(list.items[i].name, zip_name) == 0) {
@@ -1142,16 +1205,15 @@ int mods_set_enabled_by_name(const wchar_t *zip_name, int enabled) {
         }
     }
     if (found) {
-        save_mods_state(&list, &meta);
+        save_mods_state(&list);
     }
     mod_list_free(&list);
-    mod_meta_free(&meta);
     return found;
 }
 
 void mods_get_counts(int *out_enabled, int *out_total) {
     mod_list_t list;
-    load_mods_state(&list, NULL, 0);
+    load_mods_state(&list, 0);
     int enabled = 0;
     for (size_t i = 0; i < list.count; i++) {
         if (list.items[i].enabled) enabled++;
@@ -1164,7 +1226,10 @@ void mods_get_counts(int *out_enabled, int *out_total) {
 int mods_needs_apply(int portable_cdn) {
     mod_list_t list;
     mod_meta_t meta;
-    load_mods_state(&list, &meta, 0);
+    backup_t bak, other;
+    backup_locate(portable_cdn, &bak);
+    load_mods_state(&list, 0);
+    load_meta(bak.cfg, &meta);
 
     wchar_t download_dir[MAX_PATH + 128];
     resolve_download_dir(portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
@@ -1175,10 +1240,12 @@ int mods_needs_apply(int portable_cdn) {
     for (size_t i = 0; i < list.count; i++) {
         if (list.items[i].enabled) enabled_count++;
     }
-    int has_backup = file_exists_w(g_bak_manifest);
+    int has_backup = file_exists_w(bak.manifest);
     int dirty = 0;
 
-    if (enabled_count == 0 && !has_backup) {
+    if (backup_other(portable_cdn, &other)) {
+        dirty = 1;
+    } else if (enabled_count == 0 && !has_backup) {
         dirty = 0;
     } else {
         wchar_t target_sig[64];
@@ -1197,7 +1264,7 @@ int mods_needs_apply(int portable_cdn) {
 
 void mods_get_summary(int portable_cdn, wchar_t *out_short, size_t short_cap, wchar_t *out_status, size_t status_cap) {
     mod_list_t list;
-    load_mods_state(&list, NULL, 0);
+    load_mods_state(&list, 0);
     int enabled = 0;
     for (size_t i = 0; i < list.count; i++) {
         if (list.items[i].enabled) enabled++;
@@ -1235,13 +1302,6 @@ static void format_size_w(uint64_t bytes, wchar_t *out, size_t cap) {
     }
 }
 
-static void persist_list_preserving_meta(const mod_list_t *list) {
-    mod_meta_t meta;
-    load_mods_state(NULL, &meta, 0);
-    save_mods_state(list, &meta);
-    mod_meta_free(&meta);
-}
-
 static void update_panel_buttons(mod_panel_ctx_t *ctx) {
     int sel = ListView_GetNextItem(ctx->hList, -1, LVNI_SELECTED);
     int has_sel = (sel >= 0 && (size_t)sel < ctx->list.count);
@@ -1253,7 +1313,9 @@ static void update_panel_buttons(mod_panel_ctx_t *ctx) {
     for (size_t i = 0; i < ctx->list.count; i++) {
         if (ctx->list.items[i].enabled) { has_enabled = 1; break; }
     }
-    EnableWindow(ctx->hVanilla, has_enabled || file_exists_w(g_bak_manifest));
+    backup_t own, other;
+    backup_locate(ctx->portable_cdn, &own);
+    EnableWindow(ctx->hVanilla, has_enabled || file_exists_w(own.manifest) || backup_other(ctx->portable_cdn, &other));
 
     ctx->needs_apply = mods_needs_apply(ctx->portable_cdn);
     SetPropW(ctx->hApply, L"wf_bst", (HANDLE)(INT_PTR)(ctx->needs_apply ? WF_BTN_SOFT_ACCENT : WF_BTN_SECONDARY));
@@ -1446,7 +1508,7 @@ static void add_mod_files(mod_panel_ctx_t *ctx) {
 
     free(file_buf);
     if (added > 0) {
-        persist_list_preserving_meta(&ctx->list);
+        save_mods_state(&ctx->list);
         refresh_listview(ctx, (int)ctx->list.count - 1);
         update_panel_status(ctx, NULL);
         notify_change(ctx);
@@ -1509,7 +1571,7 @@ static LRESULT CALLBACK mods_panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     NMLISTVIEW *lv = (NMLISTVIEW *)lp;
                     if ((lv->uChanged & LVIF_STATE) && ((lv->uNewState ^ lv->uOldState) & LVIS_STATEIMAGEMASK)) {
                         sync_checks_from_listview(ctx);
-                        persist_list_preserving_meta(&ctx->list);
+                        save_mods_state(&ctx->list);
                         update_panel_buttons(ctx);
                         update_panel_status(ctx, NULL);
                         notify_change(ctx);
@@ -1540,7 +1602,7 @@ static LRESULT CALLBACK mods_panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                             ctx->list.items[i] = ctx->list.items[i + 1];
                         }
                         ctx->list.count--;
-                        persist_list_preserving_meta(&ctx->list);
+                        save_mods_state(&ctx->list);
                         int nsel = (ctx->list.count == 0) ? -1 : (sel < (int)ctx->list.count ? sel : (int)ctx->list.count - 1);
                         refresh_listview(ctx, nsel);
                         update_panel_status(ctx, NULL);
@@ -1556,7 +1618,7 @@ static LRESULT CALLBACK mods_panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                         mod_entry_t tmp = ctx->list.items[sel];
                         ctx->list.items[sel] = ctx->list.items[dst];
                         ctx->list.items[dst] = tmp;
-                        persist_list_preserving_meta(&ctx->list);
+                        save_mods_state(&ctx->list);
                         refresh_listview(ctx, dst);
                         update_panel_status(ctx, NULL);
                         notify_change(ctx);
@@ -1570,7 +1632,7 @@ static LRESULT CALLBACK mods_panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 if (MessageBoxW(owner, L"Disable all mods and restore backed-up vanilla game assets?",
                                 L"Restore Vanilla", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                     for (size_t i = 0; i < ctx->list.count; i++) ctx->list.items[i].enabled = 0;
-                    persist_list_preserving_meta(&ctx->list);
+                    save_mods_state(&ctx->list);
                     wchar_t err[512] = {0};
                     int deferred = 0;
                     if (mods_apply_if_needed(ctx->portable_cdn, err, 512, &deferred)) {
@@ -1584,7 +1646,7 @@ static LRESULT CALLBACK mods_panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 }
             } else if (id == IDC_MOD_APPLY) {
                 sync_checks_from_listview(ctx);
-                persist_list_preserving_meta(&ctx->list);
+                save_mods_state(&ctx->list);
                 wchar_t err[512] = {0};
                 int deferred = 0;
                 update_panel_status(ctx, L"Applying mods...");
@@ -1746,7 +1808,7 @@ void mods_panel_refresh(HWND panel) {
     if (!ctx) return;
     int sel = ListView_GetNextItem(ctx->hList, -1, LVNI_SELECTED);
     mod_list_free(&ctx->list);
-    load_mods_state(&ctx->list, NULL, 1);
+    load_mods_state(&ctx->list, 1);
     ctx->assets_loaded = 1;
     if (sel >= (int)ctx->list.count) sel = ctx->list.count ? (int)ctx->list.count - 1 : -1;
     refresh_listview(ctx, sel);
