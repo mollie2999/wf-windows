@@ -35,13 +35,16 @@
 #define ID_RF_CLOSE       510
 #define ID_RF_MEGA_BTN    511
 #define ID_RF_USE_SRV     512
+#define ID_RF_CONFIRM     513
+#define ID_RF_MODE        514
 
 #define WM_RF_DONE        (WM_APP + 50)
 
 enum {
     RF_ACTION_SYNC = 1,
     RF_ACTION_SAVE = 2,
-    RF_ACTION_LOGOUT = 3
+    RF_ACTION_LOGOUT = 3,
+    RF_ACTION_REGISTER = 4 /* create the account, then sync it like RF_ACTION_SYNC */
 };
 
 /* ---------- Dynamic Byte Buffer ---------- */
@@ -691,7 +694,15 @@ static const char *portal_error_text(const char *code) {
     if (strcmp(code, "totp-expired") == 0) return "2FA session expired. Please try again.";
     if (strcmp(code, "no-player") == 0)
         return "No game save exists for this account yet. Start playing on this account first.";
-    return "Server rejected the login request.";
+    if (strcmp(code, "taken") == 0) return "That username is taken.";
+    if (strcmp(code, "username-length") == 0) return "A username needs 3 to 24 characters.";
+    if (strcmp(code, "username-characters") == 0)
+        return "A username may only use letters, digits, dots, dashes and underscores.";
+    if (strcmp(code, "password-short") == 0) return "The password is too short. Use at least 10 characters.";
+    if (strcmp(code, "password-long") == 0) return "The password is too long.";
+    if (strcmp(code, "password-is-username") == 0) return "The password can't be the username.";
+    if (strcmp(code, "password-mismatch") == 0) return "The two passwords are different.";
+    return "Server rejected the request.";
 }
 
 static int rf_check_portal(rf_session_t *sess, char *srv_name, size_t name_cap, char *err, size_t err_cap) {
@@ -809,6 +820,40 @@ static int rf_portal_login_full(
     }
 
     return 1;
+}
+
+/* Creates the account; on success the session is logged in to it. */
+static int rf_portal_register(rf_session_t *sess, const char *username, const char *password, char *err, size_t err_cap) {
+    rf_buf_t form;
+    rf_buf_init(&form, 1024);
+    rf_buf_append(&form, "username=");
+    rf_buf_append_urlencode(&form, username);
+    rf_buf_append(&form, "&password=");
+    rf_buf_append_urlencode(&form, password);
+    rf_buf_append(&form, "&confirm="); /* the dialog already compared the two fields */
+    rf_buf_append_urlencode(&form, password);
+
+    rf_resp_t resp;
+    int ok = rf_http_req(sess, L"POST", "/portal/register",
+                         "application/x-www-form-urlencoded", form.data, form.len, &resp, err, err_cap);
+    if (form.data) SecureZeroMemory(form.data, form.len);
+    rf_buf_free(&form);
+    if (!ok) return 0;
+    rf_buf_free(&resp.body);
+
+    char qerr[64];
+    if (resp.status == 429) {
+        snprintf(err, err_cap, "Too many requests. Please wait a moment and try again.");
+    } else if (resp.status != 302 && resp.status != 303) {
+        snprintf(err, err_cap, "Unexpected sign-up response (HTTP %lu).", resp.status);
+    } else if (extract_query_param(resp.location, "error", qerr, sizeof(qerr))) {
+        snprintf(err, err_cap, "%s", portal_error_text(qerr));
+    } else if (strstr(resp.location, "/portal/login")) {
+        snprintf(err, err_cap, "Sign-up is closed on this server. Ask the person who runs it for an account.");
+    } else {
+        return 1;
+    }
+    return 0;
 }
 
 static int rf_exchange_shell_token(
@@ -992,6 +1037,7 @@ typedef struct {
     int action;
     int ok;
     int need_totp;
+    int registered; /* the account now exists, even if syncing it failed */
     char server_url[512];
     char server_name[128];
     char username[64];
@@ -1009,6 +1055,8 @@ typedef struct {
     HWND hPass;
     HWND hTotpLbl;
     HWND hTotp;
+    HWND hConfirm;
+    HWND hMode;
     HWND hStatus;
     HWND hSync;
     HWND hSave;
@@ -1020,6 +1068,7 @@ typedef struct {
     int changed;
     int done;
     int need_totp_shown;
+    int signup; /* showing the create-account form */
     char ini_path[MAX_PATH + 32];
     char orig_server_url[512];
     char out_new_server[512];
@@ -1082,12 +1131,15 @@ static DWORD WINAPI rf_worker_proc(LPVOID param) {
         if (!rf_check_portal(&sess, res->server_name, sizeof(res->server_name), res->error, sizeof(res->error))) {
             goto finish;
         }
-        if (!rf_portal_login_full(&sess, job->username, job->password, job->totp,
-                                  &res->need_totp, res->error, sizeof(res->error))) {
+        if (job->action == RF_ACTION_REGISTER) {
+            if (!rf_portal_register(&sess, job->username, job->password, res->error, sizeof(res->error))) goto finish;
+            res->registered = 1;
+        } else if (!rf_portal_login_full(&sess, job->username, job->password, job->totp,
+                                         &res->need_totp, res->error, sizeof(res->error))) {
             goto finish;
         }
 
-        if (job->action == RF_ACTION_SYNC) {
+        if (job->action == RF_ACTION_SYNC || job->action == RF_ACTION_REGISTER) {
             char dev[128], wkey[128], prev_guest[128] = "";
             read_device_file(dev, sizeof(dev), wkey, sizeof(wkey));
             if (!dev[0]) gen_uuid_v4(dev, sizeof(dev));
@@ -1154,11 +1206,32 @@ static void rf_update_controls(void) {
     EnableWindow(g_rf->hUser, idle);
     EnableWindow(g_rf->hPass, idle);
     EnableWindow(g_rf->hTotp, idle);
+    EnableWindow(g_rf->hConfirm, idle);
+    EnableWindow(g_rf->hMode, idle);
     EnableWindow(g_rf->hSync, idle);
     EnableWindow(g_rf->hSave, idle);
     EnableWindow(g_rf->hSignOut, idle && signed_in);
     EnableWindow(g_rf->hMegaBtn, idle);
     EnableWindow(g_rf->hClose, idle);
+}
+
+/* Swaps the card between signing in and creating an account; the server, username and password fields are shared. */
+static void rf_set_signup(int signup) {
+    g_rf->signup = signup;
+    SetWindowTextW(g_rf->hConfirm, L"");
+    SetWindowTextW(g_rf->hTotp, L"");
+    SetWindowTextW(g_rf->hTotpLbl, signup ? L"Password again (at least 10 characters)" : L"2FA Code (only if enabled on account)");
+    SetWindowTextW(g_rf->hMode, signup ? L"Back to sign in" : L"New here? Create an account");
+    SetWindowTextW(g_rf->hSync, signup ? L"Create Account" : L"Sign In & Sync Account");
+    ShowWindow(g_rf->hTotp, signup ? SW_HIDE : SW_SHOW);
+    ShowWindow(g_rf->hConfirm, signup ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_rf->hSave, signup ? SW_HIDE : SW_SHOW);
+
+    int iw = wf_sc(468, g_rf->dpi) - wf_sc(20, g_rf->dpi) * 2 - wf_sc(32, g_rf->dpi);
+    SetWindowPos(g_rf->hSync, NULL, 0, 0, signup ? iw : (iw - wf_sc(10, g_rf->dpi)) / 2, wf_sc(42, g_rf->dpi),
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    InvalidateRect(g_rf->hSync, NULL, TRUE);
+    InvalidateRect(g_rf->hDlg, NULL, TRUE);
 }
 
 static void rf_start_action(int action) {
@@ -1196,6 +1269,35 @@ static void rf_start_action(int action) {
             return;
         }
 
+        if (action == RF_ACTION_REGISTER) {
+            wchar_t wconf[512];
+            GetWindowTextW(g_rf->hPass, wbuf, 512);
+            GetWindowTextW(g_rf->hConfirm, wconf, 512);
+            const wchar_t *problem = wcscmp(wbuf, wconf) != 0 ? L"The two passwords are different."
+                                   : wcslen(wbuf) > 80 ? L"Use a password of at most 80 characters." /* fits job->password as UTF-8 */
+                                   : NULL;
+            SecureZeroMemory(wbuf, sizeof(wbuf));
+            SecureZeroMemory(wconf, sizeof(wconf));
+            int signed_in = 0;
+            wchar_t who[160];
+            reflipped_get_status_summary(g_rf->ini_path, who, 160, &signed_in);
+            if (problem) {
+                rf_set_status(problem, WF_CLR_DANGER);
+            } else if (signed_in && MessageBoxW(
+                           g_rf->hDlg,
+                           L"This PC is already signed in to an account.\n\n"
+                           L"Creating a new one switches this PC to it. Your current account and its save stay on the "
+                           L"server; sign in again to go back.\n\nContinue?",
+                           L"Create Account", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) {
+                problem = L"";
+            }
+            if (problem) {
+                SecureZeroMemory(job->password, sizeof(job->password));
+                free(job);
+                return;
+            }
+        }
+
         if (action == RF_ACTION_SYNC) {
             int ans = MessageBoxW(
                 g_rf->hDlg,
@@ -1217,6 +1319,7 @@ static void rf_start_action(int action) {
     g_rf->busy = 1;
     rf_update_controls();
     if (action == RF_ACTION_SYNC) rf_set_status(L"Connecting and syncing account...", WF_CLR_AMBER);
+    else if (action == RF_ACTION_REGISTER) rf_set_status(L"Creating your account...", WF_CLR_AMBER);
     else if (action == RF_ACTION_SAVE) rf_set_status(L"Signing in and downloading save file...", WF_CLR_AMBER);
     else rf_set_status(L"Signing out and restoring local guest ID...", WF_CLR_AMBER);
 
@@ -1300,7 +1403,7 @@ static LRESULT CALLBACK rf_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             wf_draw_input_box(hdc, g_rf->hServer, hwnd, d);
             wf_draw_input_box(hdc, g_rf->hUser, hwnd, d);
             wf_draw_input_box(hdc, g_rf->hPass, hwnd, d);
-            wf_draw_input_box(hdc, g_rf->hTotp, hwnd, d);
+            wf_draw_input_box(hdc, g_rf->signup ? g_rf->hConfirm : g_rf->hTotp, hwnd, d);
 
             SelectObject(hdc, of);
             EndPaint(hwnd, &ps);
@@ -1336,11 +1439,16 @@ static LRESULT CALLBACK rf_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!res->ok) {
                     wchar_t werr[320];
                     utf8_to_wide(res->error, werr, 320);
+                    if (res->registered) {
+                        /* a second sign-up would only say "taken": go on from the sign-in form */
+                        wcscpy(werr, L"Account created, but not synced. Click Sign In to retry.");
+                        rf_set_signup(0);
+                    }
                     rf_set_status(werr, WF_CLR_DANGER);
                     if (res->need_totp) {
                         SetFocus(g_rf->hTotp);
                     }
-                } else if (res->action == RF_ACTION_SYNC) {
+                } else if (res->action == RF_ACTION_SYNC || res->action == RF_ACTION_REGISTER) {
                     g_rf->changed = 1;
                     SetWindowTextW(g_rf->hPass, L"");
                     SetWindowTextW(g_rf->hTotp, L"");
@@ -1348,7 +1456,9 @@ static LRESULT CALLBACK rf_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     utf8_to_wide(res->username, wu, 64);
                     utf8_to_wide(res->player_id, wp, 64);
                     utf8_to_wide(res->server_name, ws, 128);
-                    swprintf(msg, 320, L"Synced %ls (ID %ls) on %ls!", wu, wp[0] ? wp : L"?", ws);
+                    swprintf(msg, 320, res->registered ? L"Created and signed in as %ls (ID %ls) on %ls!"
+                                                    : L"Synced %ls (ID %ls) on %ls!", wu, wp[0] ? wp : L"?", ws);
+                    if (res->registered) rf_set_signup(0);
                     rf_set_status(msg, WF_CLR_GREEN);
 
                     if (_stricmp(res->server_url, g_rf->orig_server_url) != 0) {
@@ -1388,7 +1498,19 @@ static LRESULT CALLBACK rf_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 utf8_to_wide(WF_MEGAFLIPPED_URL, wurl, 256);
                 SetWindowTextW(g_rf->hServer, wurl);
             } else if (id == ID_RF_SYNC) {
-                rf_start_action(RF_ACTION_SYNC);
+                if (g_rf) rf_start_action(g_rf->signup ? RF_ACTION_REGISTER : RF_ACTION_SYNC);
+            } else if (id == ID_RF_MODE && g_rf && !g_rf->busy) {
+                rf_set_signup(!g_rf->signup);
+                wchar_t line[160];
+                int signed_in = 0;
+                GetWindowTextW(g_rf->hServer, line, 160);
+                if (g_rf->signup && _wcsnicmp(line, L"https://", 8) != 0) {
+                    rf_set_status(L"Not encrypted: use a password you don't use elsewhere.", WF_CLR_AMBER);
+                } else {
+                    reflipped_get_status_summary(g_rf->ini_path, line, 160, &signed_in);
+                    rf_set_status(line, signed_in ? WF_CLR_GREEN : WF_CLR_MUTED);
+                }
+                SetFocus(g_rf->hUser);
             } else if (id == ID_RF_DL_SAVE) {
                 rf_start_action(RF_ACTION_SAVE);
             } else if (id == ID_RF_SIGNOUT) {
@@ -1512,6 +1634,14 @@ int reflipped_show_dialog(
                          lx, wf_sc(184, dpi), iw, wf_sc(16, dpi), ID_RF_TOTP_LBL);
     st.hTotp = rf_add(st.hDlg, font, L"EDIT", L"", ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP,
                       lx + inset, wf_sc(206, dpi), wf_sc(132, dpi) - inset * 2, eh, ID_RF_TOTP);
+
+    /* Sign-up form: the password again, in place of the 2FA code (see rf_set_signup) */
+    st.hConfirm = rf_add(st.hDlg, font, L"EDIT", L"", ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP,
+                         lx + inset, wf_sc(206, dpi), half - inset * 2, eh, ID_RF_CONFIRM);
+    ShowWindow(st.hConfirm, SW_HIDE);
+    st.hMode = rf_add(st.hDlg, font_small, L"BUTTON", L"New here? Create an account", BS_OWNERDRAW | WS_TABSTOP,
+                      rx, wf_sc(203, dpi), half, wf_sc(24, dpi), ID_RF_MODE);
+    wf_attach_hover(st.hMode, WF_BTN_LINK);
 
     /* Status text */
     st.hStatus = rf_add(st.hDlg, font_small, L"STATIC", L"", 0,
