@@ -20,6 +20,8 @@ int  mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, in
 void mods_read_base_version(const wchar_t *download_dir, wchar_t *out, size_t cap);
 /* After a game data update: undo applied mods, except in files the update replaced. */
 void mods_undo_outdated(int portable_cdn);
+/* Where the originals of the files mods replaced are kept. */
+void mods_backup_files_dir(int portable_cdn, wchar_t *out, size_t cap);
 int  mods_set_enabled_by_name(const wchar_t *zip_name, int enabled);
 
 HWND mods_create_panel(HWND parent, HINSTANCE hInst, int x, int y, int w, int h,

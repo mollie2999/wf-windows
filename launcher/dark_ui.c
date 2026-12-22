@@ -1018,6 +1018,7 @@ static int zm_open(zipmem_t *z, const wchar_t *path) {
 typedef struct {
     wchar_t download[PATH_CAP]; /* ...\download */
     wchar_t asset[2][PATH_CAP]; /* extracted bundle.zip */
+    wchar_t backup[PATH_CAP];   /* originals of files mods replaced; empty: not used */
     zipmem_t bundle;            /* bundle.zip next to the exe */
     zipmem_t old;               /* previous DarkModeUI.zip */
 } source_t;
@@ -1036,17 +1037,17 @@ static void file_path(wchar_t *out, const wchar_t *base, const char *rel) {
     for (wchar_t *c = out; *c; c++) if (*c == L'/') *c = L'\\';
 }
 
-/* rel = "<bucket>/<2 hex>/<38 hex>". Launcher backups come first: they are the vanilla copies of
- * files that currently have mods applied. */
+/* rel = "<bucket>/<2 hex>/<38 hex>". bundle.zip comes first so sheets and their atlas tables always
+ * match; the launcher's backups are the vanilla copies of other files that have mods applied. */
 static int locate(source_t *s, const char *rel, wchar_t *path, int *zip_idx) {
-    wchar_t base[PATH_CAP];
     char name[256];
-    *zip_idx = -1;
-    swprintf(base, PATH_CAP, L"%ls\\mods\\.backup\\files", g_dir);
-    file_path(path, base, rel);
-    if (exists(path)) return 1;
     snprintf(name, sizeof(name), "production/%s", rel);
+    *zip_idx = -1;
     if (s->bundle.open && (*zip_idx = mz_zip_reader_locate_file(&s->bundle.z, name, NULL, 0)) >= 0) return 1;
+    if (s->backup[0]) {
+        file_path(path, s->backup, rel);
+        if (exists(path)) return 1;
+    }
     if (strstr(rel, "bundle/")) {
         for (int i = 0; i < 2; i++) {
             file_path(path, s->asset[i], rel);
@@ -1115,6 +1116,7 @@ static int source_open(source_t *s, int portable_cdn, wchar_t *base_ver, size_t 
     memset(s, 0, sizeof(*s));
     swprintf(p, PATH_CAP, L"%ls\\bundle.zip", g_dir);
     zm_open(&s->bundle, p);
+    mods_backup_files_dir(portable_cdn, s->backup, PATH_CAP);
     for (int i = 0; i < 2; i++) {
         store_dir(i, p);
         swprintf(s->asset[i], PATH_CAP, L"%ls\\asset", p);

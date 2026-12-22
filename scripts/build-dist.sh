@@ -80,7 +80,7 @@ Notes:
   certificate install required).
 - Mods: click "Mods..." in the launcher to add, toggle, or reorder
   Starpoint-format mod .zip files (stored in .\\mods\\ with automatic vanilla
-  backups in .\\mods\\.backup\\ for clean removal / restore).
+  backups for clean removal / restore).
 - If the game window gets blocked by Windows SmartScreen, click
   "More info" -> "Run anyway".
 - Keyboard controls (can be toggled off in the launcher or live with F1):
