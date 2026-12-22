@@ -983,6 +983,26 @@ static void rf_shell_logout_best_effort(const char *server_url, const char *devi
     rf_buf_free(&jbody);
 }
 
+/* The ID of this PC's guest save, from the same request the game sends at launch; 0 if the server can't tell. */
+static int rf_guest_player_id(rf_session_t *sess, const char *dev, const char *guest_key, char *out, size_t cap) {
+    rf_buf_t b;
+    rf_buf_init(&b, 256);
+    rf_buf_append(&b, "{\"appId\":\"" RF_APP_ID "\",\"deviceId\":\"");
+    rf_buf_append_json_esc(&b, dev);
+    rf_buf_append(&b, "\",\"serialNo\":\"wf-windows-pc\",\"whiteKey\":\"");
+    rf_buf_append_json_esc(&b, guest_key);
+    rf_buf_append(&b, "\",\"lang\":\"en\",\"country\":\"US\"}");
+    rf_resp_t resp;
+    char err[256];
+    out[0] = '\0';
+    if (rf_http_req(sess, L"POST", "/openapi/service/v4/auth/loginDevice", "application/json", b.data, b.len, &resp, err, sizeof(err))) {
+        if (resp.status != 200 || !json_get_string(resp.body.data, "playerId", out, cap)) out[0] = '\0';
+        rf_buf_free(&resp.body);
+    }
+    rf_buf_free(&b);
+    return out[0] != '\0';
+}
+
 /* ---------- Public Status Summary ---------- */
 
 void reflipped_get_status_summary(const char *ini_path, wchar_t *out, size_t cap, int *out_signed_in) {
@@ -1131,6 +1151,27 @@ static DWORD WINAPI rf_worker_proc(LPVOID param) {
         if (!rf_check_portal(&sess, res->server_name, sizeof(res->server_name), res->error, sizeof(res->error))) {
             goto finish;
         }
+        /* Which save this PC plays as a guest, so signing in never swaps it for another one unasked */
+        char guest_id[64] = "";
+        if (job->action != RF_ACTION_SAVE) {
+            char gdev[128], gkey[128];
+            read_device_file(gdev, sizeof(gdev), gkey, sizeof(gkey));
+            if (gdev[0] && gkey[0] && !is_device_token(gkey) &&
+                !rf_guest_player_id(&sess, gdev, gkey, guest_id, sizeof(guest_id))) {
+                snprintf(res->error, sizeof(res->error), "Could not check this PC's save. Nothing was changed; try again.");
+                goto finish;
+            }
+        }
+        if (job->action == RF_ACTION_REGISTER && guest_id[0]) {
+            wchar_t wid[64], q[320];
+            utf8_to_wide(guest_id, wid, 64);
+            swprintf(q, 320, L"The save on this PC (ID %ls) will be attached to the new account.\n\nContinue?", wid);
+            if (MessageBoxW(job->hDlg, q, L"Create Account", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) {
+                snprintf(res->error, sizeof(res->error), "Cancelled. Nothing was changed.");
+                goto finish;
+            }
+        }
+
         if (job->action == RF_ACTION_REGISTER) {
             if (!rf_portal_register(&sess, job->username, job->password, res->error, sizeof(res->error))) goto finish;
             res->registered = 1;
@@ -1157,6 +1198,22 @@ static DWORD WINAPI rf_worker_proc(LPVOID param) {
                                          res->player_id, sizeof(res->player_id),
                                          res->error, sizeof(res->error))) {
                 goto finish;
+            }
+
+            if (guest_id[0] && strcmp(guest_id, res->player_id) != 0) {
+                wchar_t wold[64], wnew[64], q[512];
+                utf8_to_wide(guest_id, wold, 64);
+                utf8_to_wide(res->player_id, wnew, 64);
+                swprintf(q, 512,
+                         L"This account uses a different save (ID %ls), not the one on this PC (ID %ls).\n\n"
+                         L"Switch this PC to save %ls?\n\nChoose No to keep playing save %ls as a guest.",
+                         wnew, wold, wnew, wold);
+                if (MessageBoxW(job->hDlg, q, L"Different Save", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) {
+                    rf_shell_logout_best_effort(res->server_url, new_tok);
+                    res->registered = 0;
+                    snprintf(res->error, sizeof(res->error), "Not switched. This PC still plays save %.60s.", guest_id);
+                    goto finish;
+                }
             }
 
             if (prev_guest[0] && !is_device_token(prev_guest)) {
