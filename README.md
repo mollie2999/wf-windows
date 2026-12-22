@@ -112,6 +112,7 @@ portable_cdn=0
   - Normalized hit positions can be tuned under `[controls]` in `starpoint.ini`.
 - **Mods:** Open the `Mods` tab in the launcher to add/enable/reorder Starpoint-format mod `.zip` files (`production/<bucket>/<2hex>/<hash>`). Mods are stored under `mods\` next to `WorldFlipper.exe` and applied client-side with automatic vanilla backups. Backups are kept with the game data they belong to (`%APPDATA%\com.kakaogames.wdfp\mods_backup\`, or `mods\.backup\` when the data is stored next to `WorldFlipper.exe`).
 - **Dark mode:** Start the game once and let its download finish, then click `Dark mode` in the launcher. It builds `mods\DarkModeUI.zip` from your own game files (a few seconds) and rebuilds it after game data updates. The data is looked up in `%APPDATA%\com.kakaogames.wdfp\Local Store\asset_download` and next to `WorldFlipper.exe`.
+- **French UI (build it yourself):** `scripts/french_ui/` generates a mod that restores the official French interface from game files you supply. See its [README](scripts/french_ui/README.md).
 - **Account ID & logs:** Stored in `%APPDATA%\com.kakaogames.wdfp\starpoint_device.txt`; runtime log is written to `wf_windows.log` beside `WorldFlipper.exe`.
 
 ## Server Compatibility
