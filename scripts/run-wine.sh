@@ -20,9 +20,6 @@ rm -f wf_windows.log
 
 if [[ "${1:-}" == "--direct" ]]; then
     shift
-    if grep -q '^dxvk_hud=1' starpoint.ini 2>/dev/null; then
-        export DXVK_HUD="${DXVK_HUD:-api,fps}"
-    fi
     echo "Launching $BUNDLE/WorldFlipper.exe directly (Vulkan/DXVK) ..."
     exec wine "$BUNDLE/WorldFlipper.exe" "$@"
 fi

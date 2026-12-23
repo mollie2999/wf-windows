@@ -23,6 +23,12 @@ void mods_undo_outdated(int portable_cdn);
 /* Where the originals of the files mods replaced are kept. */
 void mods_backup_files_dir(int portable_cdn, wchar_t *out, size_t cap);
 int  mods_set_enabled_by_name(const wchar_t *zip_name, int enabled);
+/* The French pack that Setup copies into mods\. The second zip holds the few French pictures that
+ * live on dark mode's own sheet: only used with dark mode, and it must be applied after it. */
+#define FRENCH_ZIP      L"FrenchPack.zip"
+#define FRENCH_DARK_ZIP L"FrenchPack-Dark.zip"
+int  mods_french_installed(void);
+void mods_set_french(int french, int dark);
 
 HWND mods_create_panel(HWND parent, HINSTANCE hInst, int x, int y, int w, int h,
                        int portable_cdn, int dpi,

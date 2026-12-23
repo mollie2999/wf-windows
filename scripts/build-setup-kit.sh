@@ -82,11 +82,21 @@ cp "$WF_ROOT/app/application.xml" "$STAGE/kit/application.xml"
 cp "$WF_ROOT/scripts/patch_swf_medium.py" "$STAGE/kit/patch_swf_medium.py"
 cp "$WF_ROOT/launcher/fonts/OFL.txt" "$STAGE/kit/Poppins-OFL.txt"
 
-cat > "$STAGE/README.txt" <<'EOF'
-World Flipper (Windows x64) - Setup Kit (No Game Assets Included)
-=================================================================
+# The launcher's French switch needs FrenchPack.zip and FrenchPack-Dark.zip. They hold game text and pictures, so they are
+# not in the repository: put them in FRENCH_PACK_DIR (see scripts/french_ui/README.md). Without them the kit is asset-free.
+if [[ -n "${FRENCH_PACK_DIR:-}" ]]; then
+    mkdir -p "$STAGE/kit/mods"
+    cp "$FRENCH_PACK_DIR/FrenchPack.zip" "$FRENCH_PACK_DIR/FrenchPack-Dark.zip" "$STAGE/kit/mods/"
+    KIT_NOTE="Includes the French language pack (game text and pictures) in kit\\mods."
+else
+    KIT_NOTE="No game assets included."
+fi
 
-This kit contains only open-source binaries and scripts (no APK, SWF, icons,
+cat > "$STAGE/README.txt" <<'EOF'
+World Flipper (Windows x64) - Setup Kit
+=======================================
+
+This kit contains open-source binaries and scripts (no APK, SWF, icons,
 library.swf, or Adobe AIR SDK files).
 
 How to build your playable game (step-by-step wizard):
@@ -107,6 +117,7 @@ Notes:
 - When "Download EN Android CDN from Google Drive" is enabled, files are saved
   into <CDN Folder>\en\... (resumable; re-running skips already-downloaded files).
 EOF
+printf -- '- %s\n' "$KIT_NOTE" >> "$STAGE/README.txt"
 
 echo "=== 4/4 Zipping $OUT_ZIP ==="
 (

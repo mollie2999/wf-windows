@@ -1211,6 +1211,31 @@ int mods_set_enabled_by_name(const wchar_t *zip_name, int enabled) {
     return found;
 }
 
+int mods_french_installed(void) {
+    wchar_t *p = join_path_w(g_mods_dir, FRENCH_ZIP);
+    int ok = p && file_exists_w(p);
+    free(p);
+    return ok;
+}
+
+void mods_set_french(int french, int dark) {
+    mod_list_t list;
+    load_mods_state(&list, 0);
+    for (size_t i = 0; i < list.count; i++) {
+        if (_wcsicmp(list.items[i].name, FRENCH_ZIP) == 0) list.items[i].enabled = french ? 1 : 0;
+    }
+    for (size_t i = 0; i < list.count; i++) {
+        if (_wcsicmp(list.items[i].name, FRENCH_DARK_ZIP) != 0) continue;
+        mod_entry_t e = list.items[i];
+        e.enabled = french && dark;
+        memmove(&list.items[i], &list.items[i + 1], (list.count - i - 1) * sizeof(e));
+        list.items[list.count - 1] = e;
+        break;
+    }
+    if (list.count) save_mods_state(&list);
+    mod_list_free(&list);
+}
+
 void mods_get_counts(int *out_enabled, int *out_total) {
     mod_list_t list;
     load_mods_state(&list, 0);
