@@ -56,14 +56,16 @@ ANES=(
     "com.distriqt.GameServices|wfstubgameservices.dll|WfStubGameServicesInitializer|WfStubGameServicesFinalizer|WF_PROFILE_GAMESERVICES"
     "com.distriqt.InAppBilling|wfstubinappbilling.dll|WfStubInAppBillingInitializer|WfStubInAppBillingFinalizer|WF_PROFILE_INAPPBILLING"
     "com.distriqt.Core|wfstubcore.dll|WfStubCoreInitializer|WfStubCoreFinalizer|WF_PROFILE_NOOP"
-    "com.distriqt.Battery|wfstubbattery.dll|WfStubBatteryInitializer|WfStubBatteryFinalizer|WF_PROFILE_NOOP"
+    "com.distriqt.Battery|wfstubbattery.dll|WfStubBatteryInitializer|WfStubBatteryFinalizer|WF_PROFILE_BATTERY"
     "com.distriqt.Application|wfstubapplication.dll|WfStubApplicationInitializer|WfStubApplicationFinalizer|WF_PROFILE_NOOP"
     "com.digitalstrawberry.ane.share|wfstubshare.dll|WfStubShareInitializer|WfStubShareFinalizer|WF_PROFILE_SHARE"
 )
 
 for entry in "${ANES[@]}"; do
     IFS='|' read -r ANE_ID DLL_NAME INIT_SYM FINAL_SYM PROFILE <<< "$entry"
-    if [[ "$ANE_ID" == "com.distriqt.InAppBilling" || "$ANE_ID" == "com.digitalstrawberry.ane.share" ]]; then
+    # The default Battery library starts cmd.exe on every query, freezing the game for ~20 ms;
+    # the Android one asks the native side.
+    if [[ "$ANE_ID" == "com.distriqt.InAppBilling" || "$ANE_ID" == "com.distriqt.Battery" || "$ANE_ID" == "com.digitalstrawberry.ane.share" ]]; then
         ORIG_SWF="${ORIG_EXT_DIR}/${ANE_ID}/META-INF/ANE/Android-ARM64/library.swf"
     else
         ORIG_SWF="${ORIG_EXT_DIR}/${ANE_ID}/META-INF/ANE/default/library.swf"

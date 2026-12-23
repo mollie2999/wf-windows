@@ -113,7 +113,7 @@ static const ane_spec_t g_anes[] = {
     { "com.distriqt.GameServices",      "default",       "wfstubgameservices.dll",  "WfStubGameServicesInitializer", "WfStubGameServicesFinalizer" },
     { "com.distriqt.InAppBilling",      "Android-ARM64", "wfstubinappbilling.dll",  "WfStubInAppBillingInitializer", "WfStubInAppBillingFinalizer" },
     { "com.distriqt.Core",              "default",       "wfstubcore.dll",          "WfStubCoreInitializer",         "WfStubCoreFinalizer" },
-    { "com.distriqt.Battery",           "default",       "wfstubbattery.dll",       "WfStubBatteryInitializer",      "WfStubBatteryFinalizer" },
+    { "com.distriqt.Battery",           "Android-ARM64", "wfstubbattery.dll",       "WfStubBatteryInitializer",      "WfStubBatteryFinalizer" },
     { "com.distriqt.Application",       "default",       "wfstubapplication.dll",   "WfStubApplicationInitializer",  "WfStubApplicationFinalizer" },
     { "com.digitalstrawberry.ane.share","Android-ARM64", "wfstubshare.dll",         "WfStubShareInitializer",        "WfStubShareFinalizer" },
 };

@@ -41,7 +41,7 @@ REQUIRED_ANEs = [
     ("com.distriqt.GameServices", "default"),
     ("com.distriqt.InAppBilling", "Android-ARM64"),
     ("com.distriqt.Core", "default"),
-    ("com.distriqt.Battery", "default"),
+    ("com.distriqt.Battery", "Android-ARM64"),
     ("com.distriqt.Application", "default"),
     ("com.digitalstrawberry.ane.share", "Android-ARM64"),
 ]

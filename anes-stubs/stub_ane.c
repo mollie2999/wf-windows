@@ -27,6 +27,35 @@
 #define WF_PROFILE_INAPPBILLING 9
 #define WF_PROFILE_NOOP         10
 #define WF_PROFILE_SHARE        11
+#define WF_PROFILE_BATTERY      12
+
+#if WF_STUB_PROFILE == WF_PROFILE_BATTERY
+#include <stdio.h>
+#include <windows.h>
+
+static FREObject fn_battery_is_supported(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
+    (void)ctx; (void)functionData; (void)argc; (void)argv;
+    return fre_bool(1);
+}
+
+/* Replies "level|state": level 0..1, state 1 = discharging, 2 = charging, 3 = full.
+ * Not logged: menus poll this every 120 frames, twice a second at 240 FPS. */
+static FREObject fn_battery_info(FREContext ctx, void *functionData, uint32_t argc, FREObject argv[]) {
+    (void)functionData; (void)argc; (void)argv;
+    SYSTEM_POWER_STATUS ps;
+    int level = 100, state = 3;
+    /* BatteryFlag 128 = no battery (desktop PC), 255 = unknown: both report full */
+    if (GetSystemPowerStatus(&ps) && !(ps.BatteryFlag & 128) && ps.BatteryLifePercent <= 100) {
+        level = ps.BatteryLifePercent;
+        if (ps.ACLineStatus == 0) state = 1;
+        else if ((ps.BatteryFlag & 8) || level < 100) state = 2;
+    }
+    char reply[16];
+    snprintf(reply, sizeof(reply), "%d.%02d|%d", level / 100, level % 100, state);
+    FREDispatchStatusEventAsync(ctx, (const uint8_t *)"battery:info", (const uint8_t *)reply);
+    return NULL;
+}
+#endif
 
 #if WF_STUB_PROFILE == WF_PROFILE_SHARE
 #include <stdio.h>
@@ -1296,6 +1325,11 @@ static const FRENamedFunction g_functions[] = {
     { (const uint8_t *)"isSupported", "isSupported", fn_share_is_supported },
     { (const uint8_t *)"share",       "share",       fn_share_save },
     { (const uint8_t *)"setTitle",    "setTitle",    fn_share_set_title },
+};
+#elif WF_STUB_PROFILE == WF_PROFILE_BATTERY
+static const FRENamedFunction g_functions[] = {
+    { (const uint8_t *)"isSupported",    "isSupported",    fn_battery_is_supported },
+    { (const uint8_t *)"getBatteryInfo", "getBatteryInfo", fn_battery_info },
 };
 #elif WF_STUB_PROFILE == WF_PROFILE_NOOP
 /* No exported AS functions. */
