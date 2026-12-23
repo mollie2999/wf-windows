@@ -61,8 +61,8 @@ jobs:
           3. **Step 1:** Select your own `com.kakaogames.wdfp-0.0.81.81.apk` and install folder.
           4. **Step 2:** Select an extracted Adobe AIR SDK `51.0.1.3` folder, or click **Download AIR SDK 51.0.1.3...** (reads & accepts Wipro's license first, then downloads directly from `airsdk.wxlift.com`).
           5. **Step 3:** Choose server mode:
-             - **Connect to multiplayer server (`dns.worldfp.com`)** — skips straight to Install.
-             - **Custom server** (e.g. megaflipped) — enter any server/CDN URL and skips straight to Install.
+             - **Connect to Megaflipped (`wafuri.duckdns.org:8000`)** — skips straight to Install.
+             - **Custom server** — enter any server/CDN URL, then skips straight to Install.
              - **Run locally (`http://127.0.0.1:8000`)** — adds Step 4 to download the Starpoint server from GitHub and the EN Android CDN from Google Drive.
           6. Click **Install**, then **Launch Game**.
 

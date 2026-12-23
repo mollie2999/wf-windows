@@ -14,7 +14,8 @@ For Windows users with zero compilers installed (using an asset-free `WorldFlipp
 2. **Step 1 — APK & Install Folder:** select your **`com.kakaogames.wdfp-0.0.81.81.apk`** and output folder (default: `.\WorldFlipper`).
 3. **Step 2 — Adobe AIR SDK 51.0.1.3:** browse to an existing SDK folder, or click **Download AIR SDK 51.0.1.3...** (reads & accepts Wipro's license first, then fetches only the required `win64` files from `airsdk.wxlift.com`).
 4. **Step 3 — Server Mode:**
-   - **Connect to multiplayer server (`dns.worldfp.com`)** — skips straight to **Install** (game downloads assets from `dns.worldfp.com` on first launch).
+   - **Connect to Megaflipped (`wafuri.duckdns.org:8000`)** — skips straight to **Install** (game downloads assets from the server on first launch).
+   - **Custom server** — enter any server/CDN URL, then skips straight to **Install**.
    - **Run locally (`http://127.0.0.1:8000`)** — opens **Step 4 — Local Server & CDN** with a **Download Starpoint** button (`mollie2999/starpoint` from GitHub) and Google Drive EN Android CDN download (`https://drive.google.com/drive/folders/1PgGPYsh5q2cBZ2wZpCAZD6SWE0PTKARq`).
 5. Click **Install**, then click **Launch Game**.
 

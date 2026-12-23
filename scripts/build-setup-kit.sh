@@ -95,7 +95,8 @@ How to build your playable game (step-by-step wizard):
 3. Step 2 - Adobe AIR SDK: browse to an extracted AIR SDK 51.0.1.3 folder, or click
    "Download AIR SDK 51.0.1.3..." (asks you to accept Wipro's license first).
 4. Step 3 - Server Mode:
-   - Connect to multiplayer server (dns.worldfp.com) -> skips straight to Install.
+   - Connect to Megaflipped (wafuri.duckdns.org:8000) -> skips straight to Install.
+   - Custom server -> enter any server/CDN URL, then skips straight to Install.
    - Run locally (http://127.0.0.1:8000) -> opens Step 4 to download the Starpoint
      server from GitHub and optionally download the EN Android CDN from Google Drive.
 5. Final step: click Install, then click "Launch Game".
