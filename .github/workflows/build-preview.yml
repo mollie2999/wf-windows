@@ -22,15 +22,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zip unzip
 
-      # Same pack as in releases, so the French switch works in test builds too
+      # Same pack as in releases; test builds go without it when it is not uploaded
       - name: Download the French pack
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download french-pack --dir french-pack --pattern 'FrenchPack*.zip'
+        run: |
+          if gh release download french-pack --dir french-pack --pattern 'FrenchPack*.zip'; then
+            echo "FRENCH_PACK_DIR=${{ github.workspace }}/french-pack" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No french-pack release: this kit has no French pack."
+          fi
 
       - name: Build WorldFlipper-Setup-Kit.zip
         run: |
-          FRENCH_PACK_DIR="${{ github.workspace }}/french-pack" DIST_ROOT="${{ github.workspace }}/dist" ./scripts/build-setup-kit.sh
+          DIST_ROOT="${{ github.workspace }}/dist" ./scripts/build-setup-kit.sh
           if unzip -l dist/WorldFlipper-Setup-Kit.zip | grep -qiE '\.(swf|apk|ico|png|ane)$'; then
             echo "ERROR: Unexpected game asset found in setup kit!" >&2
             exit 1
