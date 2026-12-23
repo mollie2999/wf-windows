@@ -1073,6 +1073,17 @@ int mods_apply_if_needed(int portable_cdn, wchar_t *out_err, size_t err_cap, int
     if (out_err && err_cap) out_err[0] = L'\0';
     if (out_deferred) *out_deferred = 0;
 
+    /* All windows share the game files: never replace them under a running game. */
+    if (launcher_game_running()) {
+        if (!mods_needs_apply(portable_cdn)) return 1;
+        if (out_err && err_cap) {
+            swprintf(out_err, err_cap,
+                     L"Mods, French or dark mode changed since the game was started.\n\n"
+                     L"Close every World Flipper window to apply the change, or switch it back.");
+        }
+        return 0;
+    }
+
     wchar_t download_dir[MAX_PATH + 128];
     resolve_download_dir(portable_cdn, download_dir, sizeof(download_dir) / sizeof(wchar_t));
     wchar_t asset_dir[MAX_PATH + 128];

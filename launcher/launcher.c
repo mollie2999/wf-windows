@@ -171,6 +171,51 @@ static int gcd_int(int a, int b) {
     return a > 0 ? a : 1;
 }
 
+/* Several game windows. AIR allows one running copy per application ID, so every window after the first
+ * runs under its own ID. AIR derives the save folder from that ID: each window has its own account, while
+ * the game data is linked to window 1's. A window number is claimed when the launcher opens and passes on
+ * to the game, which keeps the inherited mutex handles until it exits. */
+#define WF_APP_ID      "com.kakaogames.wdfp"
+#define WF_MAX_WINDOWS 8
+#define WF_WINDOW_WAIT 30000 /* ms */
+static int g_window = 0;
+static char g_app_id[64] = WF_APP_ID;
+
+static HANDLE named_mutex(const wchar_t *kind, int n, int *existed) {
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    wchar_t name[64];
+    swprintf(name, 64, L"Local\\WorldFlipper%ls%d", kind, n);
+    HANDLE h = CreateMutexW(&sa, FALSE, name);
+    *existed = h && GetLastError() == ERROR_ALREADY_EXISTS;
+    return h;
+}
+
+static int claim_window(void) {
+    for (int n = 1; n <= WF_MAX_WINDOWS; n++) {
+        int existed;
+        HANDLE h = named_mutex(L"Window", n, &existed);
+        if (h && !existed) {
+            g_window = n;
+            if (n > 1) snprintf(g_app_id, sizeof(g_app_id), WF_APP_ID ".%d", n);
+            SetEnvironmentVariableA("WF_DATA_NAME", g_app_id); /* read by reflipped.c and wfkakao.dll */
+            return 1;
+        }
+        if (h) CloseHandle(h);
+    }
+    MessageBoxW(NULL, L"Too many World Flipper windows are already open.", L"World Flipper Launcher", MB_ICONWARNING);
+    return 0;
+}
+
+int launcher_game_running(void) {
+    for (int n = 1; n <= WF_MAX_WINDOWS; n++) {
+        int existed;
+        HANDLE h = named_mutex(L"Game", n, &existed);
+        if (h) CloseHandle(h);
+        if (existed) return 1;
+    }
+    return 0;
+}
+
 static void init_paths(void) {
     DWORD n = GetModuleFileNameW(NULL, g_exe_dir_w, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) {
@@ -230,6 +275,13 @@ static void patch_xml_tag(char **buf, size_t *len, const char *open_tag, const c
     *len = prefix_len + new_val_len + suffix_len;
 }
 
+static void set_xml_window(char **buf, size_t *len, int window) {
+    char title[48] = "World Flipper";
+    if (window > 1) snprintf(title, sizeof(title), "World Flipper (%d)", window);
+    patch_xml_tag(buf, len, "<id>", "</id>", window > 1 ? g_app_id : WF_APP_ID);
+    patch_xml_tag(buf, len, "<title>", "</title>", title);
+}
+
 static void update_application_xml(int w, int h, int borderless, int fullscreen) {
     FILE *f = fopen(g_xml_path, "rb");
     if (!f) return;
@@ -250,6 +302,7 @@ static void update_application_xml(int w, int h, int borderless, int fullscreen)
     patch_xml_tag(&buf, &len, "<width>", "</width>", ws);
     patch_xml_tag(&buf, &len, "<height>", "</height>", hs);
     patch_xml_tag(&buf, &len, "<fullScreen>", "</fullScreen>", fullscreen ? "true" : "false");
+    set_xml_window(&buf, &len, g_window);
 
     const char *chrome = (borderless || fullscreen) ? "none" : "standard";
     if (strstr(buf, "<systemChrome>")) {
@@ -280,6 +333,79 @@ static void update_application_xml(int w, int h, int borderless, int fullscreen)
         fclose(f);
     }
     free(buf);
+}
+
+/* Starting WorldFlipper.exe without the launcher must open window 1. */
+static void restore_xml_window(void) {
+    FILE *f = fopen(g_xml_path, "rb");
+    if (!f) return;
+    char *buf = (char *)malloc(262145);
+    size_t len = buf ? fread(buf, 1, 262144, f) : 0;
+    fclose(f);
+    if (len > 0 && len < 262144) {
+        buf[len] = '\0';
+        set_xml_window(&buf, &len, 1);
+        f = fopen(g_xml_path, "wb");
+        if (f) {
+            fwrite(buf, 1, len, f);
+            fclose(f);
+        }
+    }
+    free(buf);
+}
+
+static int make_junction(const wchar_t *link_path, const wchar_t *target) {
+    wchar_t cmd[MAX_PATH * 3 + 128];
+    swprintf(cmd, sizeof(cmd) / sizeof(wchar_t), L"cmd.exe /c \"mklink /J \"%ls\" \"%ls\"\"", link_path, target);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    ZeroMemory(&pi, sizeof(pi));
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return 0;
+    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return exit_code == 0;
+}
+
+/* Windows after the first use window 1's downloaded and unpacked game data. */
+static int link_shared_data(void) {
+    static const wchar_t *const names[] = { L"asset_download", L"asset" };
+    wchar_t appdata[MAX_PATH] = {0}, dir[MAX_PATH + 96], link_path[MAX_PATH + 128], target[MAX_PATH + 128];
+    if (SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, appdata) != S_OK || !appdata[0]) return 0;
+    swprintf(dir, sizeof(dir) / sizeof(wchar_t), L"%ls\\%hs", appdata, g_app_id);
+    CreateDirectoryW(dir, NULL);
+    wcscat(dir, L"\\Local Store");
+    CreateDirectoryW(dir, NULL);
+    for (int i = 0; i < 2; i++) {
+        swprintf(link_path, sizeof(link_path) / sizeof(wchar_t), L"%ls\\%ls", dir, names[i]);
+        swprintf(target, sizeof(target) / sizeof(wchar_t), L"%ls\\" WF_APP_ID "\\Local Store\\%ls", appdata, names[i]);
+        CreateDirectoryW(target, NULL);
+        if (GetFileAttributesW(link_path) == INVALID_FILE_ATTRIBUTES && !make_junction(link_path, target)) return 0;
+    }
+    return 1;
+}
+
+static BOOL CALLBACK find_game_window(HWND hwnd, LPARAM lp) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != *(DWORD *)lp || !IsWindowVisible(hwnd)) return TRUE;
+    *(DWORD *)lp = 0;
+    return FALSE;
+}
+
+/* The game has read application.xml once its window is up. */
+static void wait_for_game_window(const PROCESS_INFORMATION *pi) {
+    DWORD start = GetTickCount();
+    while (GetTickCount() - start < WF_WINDOW_WAIT && WaitForSingleObject(pi->hProcess, 100) == WAIT_TIMEOUT) {
+        DWORD pid = pi->dwProcessId;
+        EnumWindows(find_game_window, (LPARAM)&pid);
+        if (!pid) return;
+    }
 }
 
 static int setup_portable_cdn(void) {
@@ -326,25 +452,7 @@ static int setup_portable_cdn(void) {
         }
     }
 
-    wchar_t cmd[MAX_PATH * 3 + 128];
-    swprintf(cmd, sizeof(cmd) / sizeof(wchar_t), L"cmd.exe /c \"mklink /J \"%ls\" \"%ls\"\"", link_path, target);
-
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    ZeroMemory(&pi, sizeof(pi));
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        MessageBoxW(NULL, L"Failed to run mklink /J to redirect asset_download.", L"Portable Game Data", MB_ICONERROR);
-        return 0;
-    }
-    WaitForSingleObject(pi.hProcess, 10000);
-    DWORD exit_code = 1;
-    GetExitCodeProcess(pi.hProcess, &exit_code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-
-    if (exit_code != 0) {
+    if (!make_junction(link_path, target)) {
         MessageBoxW(NULL, L"Could not create NTFS junction for asset_download.\nMake sure your user folder is on NTFS and the target folder is accessible.", L"Portable Game Data", MB_ICONERROR);
         return 0;
     }
@@ -412,6 +520,14 @@ static void start_dark_build(int portable_cdn, int launch_after) {
 
 static int launch_game(int w, int h, int borderless, int fullscreen, int french, int kb_controls, int portable_cdn, int dark_mode, const char *server_url, const char *cdn_url) {
     char buf[32];
+    int running = launcher_game_running();
+    if (g_window > 1 && !dark_ui_data_ready(portable_cdn)) {
+        MessageBoxW(NULL,
+                    L"Extra windows use the game data of the first one, and it is not downloaded yet.\n\n"
+                    L"Start the game once and let the in-game download finish, then open this window.",
+                    L"World Flipper Launcher", MB_ICONINFORMATION);
+        return 0;
+    }
     if (fullscreen) borderless = 1;
     snprintf(buf, sizeof(buf), "%d", w); ini_set("starpoint", "width", buf);
     snprintf(buf, sizeof(buf), "%d", h); ini_set("starpoint", "height", buf);
@@ -432,9 +548,13 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int french,
     if (server_url && server_url[0]) ini_set("starpoint", "server_url", server_url);
     if (cdn_url && cdn_url[0]) ini_set("starpoint", "cdn_url", cdn_url);
     ensure_default_controls_section();
-    update_application_xml(w, h, borderless, fullscreen);
 
-    if (portable_cdn && !setup_portable_cdn()) {
+    /* the running game already uses the folder behind this link */
+    if (portable_cdn && !running && !setup_portable_cdn()) {
+        return 0;
+    }
+    if (g_window > 1 && !link_shared_data()) {
+        MessageBoxW(NULL, L"Could not link the game data for this window.", L"World Flipper Launcher", MB_ICONERROR);
         return 0;
     }
 
@@ -459,7 +579,24 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int french,
     si.cb = sizeof(si);
     ZeroMemory(&pi, sizeof(pi));
 
-    BOOL ok = CreateProcessW(game_exe, NULL, NULL, NULL, FALSE, 0, NULL, g_exe_dir_w, &si, &pi);
+    /* application.xml is shared: one window starts at a time */
+    HANDLE starting = CreateMutexW(NULL, FALSE, L"Local\\WorldFlipperStarting");
+    if (starting) WaitForSingleObject(starting, WF_WINDOW_WAIT + 5000);
+    update_application_xml(w, h, borderless, fullscreen);
+
+    int existed;
+    HANDLE game = named_mutex(L"Game", g_window, &existed);
+    BOOL ok = CreateProcessW(game_exe, NULL, NULL, NULL, TRUE, 0, NULL, g_exe_dir_w, &si, &pi);
+    if (ok) {
+        if (g_hMain) ShowWindow(g_hMain, SW_HIDE);
+        wait_for_game_window(&pi);
+    }
+    if (g_window > 1) restore_xml_window();
+    if (game) CloseHandle(game);
+    if (starting) {
+        ReleaseMutex(starting);
+        CloseHandle(starting);
+    }
     if (ok) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
@@ -530,6 +667,11 @@ static void sync_summaries(void) {
     mods_get_summary(portable_cdn, mod_short, 48, NULL, 0);
 
     swprintf(g_header_info, 160, L"%d \u00D7 %d  \u00B7  %ls  \u00B7  %ls", g_cur_w, g_cur_h, mode_label(g_cur_mode), mod_short);
+    if (g_window > 1) {
+        wchar_t info[160];
+        wcscpy(info, g_header_info);
+        swprintf(g_header_info, 160, L"Window %d  \u00B7  %ls", g_window, info);
+    }
     if (g_hPages[g_active_tab]) InvalidateRect(g_hPages[g_active_tab], NULL, FALSE);
     if (g_hNav[TAB_MODS]) {
         InvalidateRect(g_hNav[TAB_MODS], NULL, FALSE);
@@ -1178,6 +1320,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
 
     /* Setup runs this once after copying the files, so the first start is quick. */
     if (lpCmdLine && wcsstr(lpCmdLine, L"--prepare-ui")) return wf_skin_prepare(g_exe_dir_w) ? 0 : 1;
+    if (!claim_window()) return 1;
 
     char wbuf[32], hbuf[32], bbuf[16], fsbuf[16], frbuf[16], kbbuf[16], pcdnbuf[16], dmbuf[16], srv[512], cdn[512];
     ini_get("starpoint", "width", "540", wbuf, sizeof(wbuf));

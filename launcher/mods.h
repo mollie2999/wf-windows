@@ -9,6 +9,9 @@
 #endif
 #include <windows.h>
 
+/* Is any game window open? (launcher.c) */
+int launcher_game_running(void);
+
 typedef void (*mods_change_cb_t)(void *userdata);
 
 void mods_init(const wchar_t *exe_dir);
