@@ -448,13 +448,17 @@ static void load_or_create_device_id(void) {
     char appdata[MAX_PATH] = "";
     char appdata_dir[MAX_PATH + 64] = "";
     char path[MAX_PATH + 96] = "";
+    char name[64] = ""; /* set by the launcher; windows after the first have their own folder */
+
+    if (!GetEnvironmentVariableA("WF_DATA_NAME", name, sizeof(name))) strcpy(name, "com.kakaogames.wdfp");
+    int first_window = strcmp(name, "com.kakaogames.wdfp") == 0;
 
     wf_get_exe_dir(exe_dir, sizeof(exe_dir));
     snprintf(legacy_path, sizeof(legacy_path), "%s\\starpoint_device.txt", exe_dir);
 
     DWORD adlen = GetEnvironmentVariableA("APPDATA", appdata, sizeof(appdata));
     if (adlen > 0 && adlen < sizeof(appdata)) {
-        snprintf(appdata_dir, sizeof(appdata_dir), "%s\\com.kakaogames.wdfp", appdata);
+        snprintf(appdata_dir, sizeof(appdata_dir), "%s\\%s", appdata, name);
         CreateDirectoryA(appdata_dir, NULL);
         snprintf(path, sizeof(path), "%s\\starpoint_device.txt", appdata_dir);
     } else {
@@ -467,7 +471,7 @@ static void load_or_create_device_id(void) {
     int loaded_from_legacy = 0;
 
     FILE *f = fopen(path, "r");
-    if (!f && strcmp(path, legacy_path) != 0) {
+    if (!f && first_window && strcmp(path, legacy_path) != 0) {
         f = fopen(legacy_path, "r");
         if (f) loaded_from_legacy = 1;
     }
@@ -1368,6 +1372,11 @@ __declspec(dllexport) void KakaoExtInitializer(
     if (!g_cs_ready) {
         InitializeCriticalSection(&g_cs);
         g_cs_ready = 1;
+    }
+    if (!GetEnvironmentVariableA("WF_DATA_NAME", NULL, 0)) {
+        /* started without the launcher: hold window 1's names (see claim_window() in launcher.c) */
+        CreateMutexW(NULL, FALSE, L"Local\\WorldFlipperWindow1");
+        CreateMutexW(NULL, FALSE, L"Local\\WorldFlipperGame1");
     }
     *extDataToSet = NULL;
     *ctxInitializerToSet = kakao_context_initializer;

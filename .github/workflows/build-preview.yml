@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "megaflipped-*"
+      - "multi-instance"
   workflow_dispatch:
 
 permissions:
@@ -21,9 +22,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zip unzip
 
-      - name: Build asset-free WorldFlipper-Setup-Kit.zip
+      # Same pack as in releases, so the French switch works in test builds too
+      - name: Download the French pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download french-pack --dir french-pack --pattern 'FrenchPack*.zip'
+
+      - name: Build WorldFlipper-Setup-Kit.zip
         run: |
-          DIST_ROOT="${{ github.workspace }}/dist" ./scripts/build-setup-kit.sh
+          FRENCH_PACK_DIR="${{ github.workspace }}/french-pack" DIST_ROOT="${{ github.workspace }}/dist" ./scripts/build-setup-kit.sh
           if unzip -l dist/WorldFlipper-Setup-Kit.zip | grep -qiE '\.(swf|apk|ico|png|ane)$'; then
             echo "ERROR: Unexpected game asset found in setup kit!" >&2
             exit 1

@@ -628,12 +628,26 @@ static void gen_uuid_v4(char *out, size_t cap) {
              b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
 }
 
+/* Save folder of the window this launcher starts; see claim_window() in launcher.c */
+static const char *data_name(void) {
+    static char name[64];
+    if (!name[0] && !GetEnvironmentVariableA("WF_DATA_NAME", name, sizeof(name))) strcpy(name, "com.kakaogames.wdfp");
+    return name;
+}
+
+/* starpoint.ini section with that window's account: [reflipped], [reflipped.2], ... */
+static const char *rf_section(void) {
+    static char sec[80];
+    if (!sec[0]) snprintf(sec, sizeof(sec), "reflipped%s", data_name() + strlen("com.kakaogames.wdfp"));
+    return sec;
+}
+
 static void get_device_file_path(char *out, size_t cap) {
     char appdata[MAX_PATH] = "";
     DWORD len = GetEnvironmentVariableA("APPDATA", appdata, sizeof(appdata));
     if (len > 0 && len < sizeof(appdata)) {
         char dir[MAX_PATH + 64];
-        snprintf(dir, sizeof(dir), "%s\\com.kakaogames.wdfp", appdata);
+        snprintf(dir, sizeof(dir), "%s\\%s", appdata, data_name());
         CreateDirectoryA(dir, NULL);
         snprintf(out, cap, "%s\\starpoint_device.txt", dir);
     } else {
@@ -1012,10 +1026,10 @@ void reflipped_get_status_summary(const char *ini_path, wchar_t *out, size_t cap
 
     char tok[128] = "", user[64] = "", pid[64] = "", srv[256] = "";
     if (ini_path && ini_path[0]) {
-        GetPrivateProfileStringA("reflipped", "device_token", "", tok, sizeof(tok), ini_path);
-        GetPrivateProfileStringA("reflipped", "username", "", user, sizeof(user), ini_path);
-        GetPrivateProfileStringA("reflipped", "player_id", "", pid, sizeof(pid), ini_path);
-        GetPrivateProfileStringA("reflipped", "server_url", "", srv, sizeof(srv), ini_path);
+        GetPrivateProfileStringA(rf_section(), "device_token", "", tok, sizeof(tok), ini_path);
+        GetPrivateProfileStringA(rf_section(), "username", "", user, sizeof(user), ini_path);
+        GetPrivateProfileStringA(rf_section(), "player_id", "", pid, sizeof(pid), ini_path);
+        GetPrivateProfileStringA(rf_section(), "server_url", "", srv, sizeof(srv), ini_path);
     }
 
     char dev[128], wkey[128];
@@ -1115,9 +1129,9 @@ static DWORD WINAPI rf_worker_proc(LPVOID param) {
 
     if (job->action == RF_ACTION_LOGOUT) {
         char tok[128] = "", srv[512] = "", guest[128] = "";
-        GetPrivateProfileStringA("reflipped", "device_token", "", tok, sizeof(tok), job->ini_path);
-        GetPrivateProfileStringA("reflipped", "server_url", "", srv, sizeof(srv), job->ini_path);
-        GetPrivateProfileStringA("reflipped", "guest_white_key", "", guest, sizeof(guest), job->ini_path);
+        GetPrivateProfileStringA(rf_section(), "device_token", "", tok, sizeof(tok), job->ini_path);
+        GetPrivateProfileStringA(rf_section(), "server_url", "", srv, sizeof(srv), job->ini_path);
+        GetPrivateProfileStringA(rf_section(), "guest_white_key", "", guest, sizeof(guest), job->ini_path);
 
         char dev[128], wkey[128];
         read_device_file(dev, sizeof(dev), wkey, sizeof(wkey));
@@ -1139,10 +1153,10 @@ static DWORD WINAPI rf_worker_proc(LPVOID param) {
         }
         write_device_file(dev, guest);
 
-        WritePrivateProfileStringA("reflipped", "device_token", NULL, job->ini_path);
-        WritePrivateProfileStringA("reflipped", "player_id", NULL, job->ini_path);
-        WritePrivateProfileStringA("reflipped", "username", NULL, job->ini_path);
-        WritePrivateProfileStringA("reflipped", "server_url", NULL, job->ini_path);
+        WritePrivateProfileStringA(rf_section(), "device_token", NULL, job->ini_path);
+        WritePrivateProfileStringA(rf_section(), "player_id", NULL, job->ini_path);
+        WritePrivateProfileStringA(rf_section(), "username", NULL, job->ini_path);
+        WritePrivateProfileStringA(rf_section(), "server_url", NULL, job->ini_path);
         res->ok = 1;
     } else {
         rf_session_t sess;
@@ -1189,7 +1203,7 @@ static DWORD WINAPI rf_worker_proc(LPVOID param) {
             if (wkey[0] && !is_device_token(wkey)) {
                 rf_copy(prev_guest, sizeof(prev_guest), wkey);
             } else {
-                GetPrivateProfileStringA("reflipped", "guest_white_key", "", prev_guest, sizeof(prev_guest), job->ini_path);
+                GetPrivateProfileStringA(rf_section(), "guest_white_key", "", prev_guest, sizeof(prev_guest), job->ini_path);
             }
 
             char new_tok[128] = "";
@@ -1217,16 +1231,16 @@ static DWORD WINAPI rf_worker_proc(LPVOID param) {
             }
 
             if (prev_guest[0] && !is_device_token(prev_guest)) {
-                WritePrivateProfileStringA("reflipped", "guest_white_key", prev_guest, job->ini_path);
+                WritePrivateProfileStringA(rf_section(), "guest_white_key", prev_guest, job->ini_path);
             }
             if (!write_device_file(dev, new_tok)) {
                 snprintf(res->error, sizeof(res->error), "Signed in, but failed to write starpoint_device.txt.");
                 goto finish;
             }
-            WritePrivateProfileStringA("reflipped", "device_token", new_tok, job->ini_path);
-            WritePrivateProfileStringA("reflipped", "player_id", res->player_id, job->ini_path);
-            WritePrivateProfileStringA("reflipped", "username", job->username, job->ini_path);
-            WritePrivateProfileStringA("reflipped", "server_url", res->server_url, job->ini_path);
+            WritePrivateProfileStringA(rf_section(), "device_token", new_tok, job->ini_path);
+            WritePrivateProfileStringA(rf_section(), "player_id", res->player_id, job->ini_path);
+            WritePrivateProfileStringA(rf_section(), "username", job->username, job->ini_path);
+            WritePrivateProfileStringA(rf_section(), "server_url", res->server_url, job->ini_path);
             res->ok = 1;
         } else if (job->action == RF_ACTION_SAVE) {
             if (!rf_fetch_save(&sess, &res->save_data, &res->save_len,
@@ -1733,7 +1747,7 @@ int reflipped_show_dialog(
     SetWindowTextW(st.hServer, winit);
 
     char saved_user[64] = "";
-    if (ini_path) GetPrivateProfileStringA("reflipped", "username", "", saved_user, sizeof(saved_user), ini_path);
+    if (ini_path) GetPrivateProfileStringA(rf_section(), "username", "", saved_user, sizeof(saved_user), ini_path);
     if (saved_user[0]) {
         wchar_t wu[64];
         utf8_to_wide(saved_user, wu, 64);
