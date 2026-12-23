@@ -1084,6 +1084,22 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
         }
     }
 
+    { /* mods that come with the kit (the French pack); the launcher's switch turns them on */
+        wchar_t pat[MAX_PATH + 64], src[MAX_PATH * 2], dst[MAX_PATH * 2];
+        WIN32_FIND_DATAW fd;
+        swprintf(pat, sizeof(pat) / sizeof(wchar_t), L"%ls\\kit\\mods\\*.zip", g_exe_dir);
+        HANDLE h = FindFirstFileW(pat, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                swprintf(src, sizeof(src) / sizeof(wchar_t), L"%ls\\kit\\mods\\%ls", g_exe_dir, fd.cFileName);
+                swprintf(dst, sizeof(dst) / sizeof(wchar_t), L"%ls\\mods\\%ls", job->out_dir, fd.cFileName);
+                ensure_parent_w(dst);
+                post_logf(hwnd, CopyFileW(src, dst, FALSE) ? L"[mods] Installed %ls." : L"[mods] WARNING: could not copy %ls.", fd.cFileName);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+
     post_progress(hwnd, 530);
     post_status(hwnd, L"Patching SWF...");
     {
@@ -1103,7 +1119,7 @@ static DWORD WINAPI build_thread_proc(LPVOID param) {
         WideCharToMultiByte(CP_UTF8, 0, job->cdn_url, -1, cdn_u8, sizeof(cdn_u8) - 1, NULL, NULL);
         snprintf(ini, sizeof(ini),
                  "[starpoint]\r\nserver_url=%s\r\ncdn_url=%s\r\napp_id=561430\r\ncountry=us\r\nlang=en\r\n"
-                 "skip_download=0\r\nwidth=540\r\nheight=960\r\nborderless=0\r\nfullscreen=0\r\ndxvk_hud=0\r\n"
+                 "skip_download=0\r\nwidth=540\r\nheight=960\r\nborderless=0\r\nfullscreen=0\r\nfrench=0\r\n"
                  "kb_controls=1\r\nportable_cdn=0\r\n\r\n[controls]\r\ncenter_x=0.50\r\nleft_x=0.25\r\n"
                  "right_x=0.75\r\nflip_y=0.55\r\nskill1_x=0.20\r\nskill2_x=0.50\r\nskill3_x=0.80\r\nskill_y=0.90\r\n"
                  "skill_swipe_dy=0.18\r\n", srv_u8, cdn_u8);

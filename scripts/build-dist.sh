@@ -42,7 +42,7 @@ width=540
 height=960
 borderless=0
 fullscreen=0
-dxvk_hud=0
+french=0
 kb_controls=1
 portable_cdn=0
 

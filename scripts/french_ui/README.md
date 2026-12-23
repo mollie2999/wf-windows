@@ -15,7 +15,7 @@ English client. **No game text or art is in this folder**: you supply the files,
 `FrancaisUI-6images-sombre.zip` holds six pictures that are French only in app 0.0.27. It is based on dark mode's sheet:
 enable it only with dark mode on, below `DarkModeUI.zip` in the mod list.
 
-Still English (no French source found): story dialogue, 32 newer pictures, the level-up banner, event and gacha banners, comic pages.
+Still English (no French source found): 32 newer pictures, the level-up banner, event and gacha banners, comic pages.
 
 ## Building
 
@@ -34,5 +34,15 @@ Needs Python 3 with Pillow and NumPy, Docker, and a local Starpoint server image
 | `cdn_files_fr/sources.json`, `build/bundle_names.txt` | list of `_fr` files in the English CDN, and the bundle's file names; run `map_extra.js` to make `build/extra/` |
 
 The two `.js` helpers run in the same container as `build.js`, with the work dir at `/w` and the CDN at `/cdn`.
+
+## The launcher's French pack
+
+    ./pack.py <out dir> FrancaisUI-6images-sombre.zip FrancaisUI.zip <story mod>.zip
+
+makes `FrenchPack.zip` and `FrenchPack-Dark.zip`. The launcher turns the second on only together with dark mode and keeps it
+last. The story mod (dialogue, names and banners recovered from recordings of the French version) is built outside this
+repository. Release builds download both files from the `french-pack` release; upload them there when they change:
+
+    gh release upload french-pack FrenchPack.zip FrenchPack-Dark.zip --clobber
 
 The mod is a snapshot of asset version 2.1.146: rebuild it when a game data update changes `ui_string` or the sheets.

@@ -2,13 +2,13 @@
 
 Native Windows x64 Adobe AIR captive-runtime wrapper for **World Flipper Global (`0.0.81`)**, targeting either the public [Starpoint](https://github.com/mollie2999/starpoint) multiplayer server (`dns.worldfp.com`) or your own local Starpoint server (direct HTTP/HTTPS without mitmproxy or DNS redirection).
 
-> **Disclaimer:** This repository contains **source code, stubs, patchers, and build scripts only**. No copyrighted game assets, SWFs, APKs, extracted icons, Adobe AIR SDK binaries, or prebuilt executables are included. You must supply your own legal copy of the Android APK (`com.kakaogames.wdfp` `0.0.81.81`) and Adobe AIR SDK `51.0.1.3`.
+> **Disclaimer:** This repository contains **source code, stubs, patchers, and build scripts only**. No copyrighted game assets, SWFs, APKs, extracted icons, Adobe AIR SDK binaries, or prebuilt executables are included. The release kit additionally carries the French language pack, which contains text and pictures from the official French version. You must supply your own legal copy of the Android APK (`com.kakaogames.wdfp` `0.0.81.81`) and Adobe AIR SDK `51.0.1.3`.
 
 ## Quickstart
 
 ### Option A — Windows GUI Setup (`WorldFlipperSetup.exe`)
 
-For Windows users with zero compilers installed (using an asset-free `WorldFlipper-Setup-Kit.zip` built via `./scripts/build-setup-kit.sh`):
+For Windows users with zero compilers installed (using a `WorldFlipper-Setup-Kit.zip` built via `./scripts/build-setup-kit.sh`):
 
 1. Extract `WorldFlipper-Setup-Kit.zip` and double-click **`WorldFlipperSetup.exe`**.
 2. **Step 1 — APK & Install Folder:** select your **`com.kakaogames.wdfp-0.0.81.81.apk`** and output folder (default: `.\WorldFlipper`).
@@ -61,7 +61,7 @@ BUILD_DIR=/path/to/build
 AIR_SDK=/path/to/air-51.0.1.3 ./scripts/build-setup-kit.sh
 ```
 
-This creates `$DIST_ROOT/WorldFlipper-Setup-Kit.zip` containing only our compiled DLLs, `WorldFlipperSetup.exe`, `WorldFlipperLauncher.exe`, `application.xml`, and `patch_swf_medium.py` — **no** APK, SWF, `library.swf`, icons, or AIR SDK files.
+This creates `$DIST_ROOT/WorldFlipper-Setup-Kit.zip` containing only our compiled DLLs, `WorldFlipperSetup.exe`, `WorldFlipperLauncher.exe`, `application.xml`, and `patch_swf_medium.py` — **no** APK, SWF, `library.swf`, icons, or AIR SDK files. Set `FRENCH_PACK_DIR` to a folder with the two `FrenchPack*.zip` files to include the French pack, as releases do.
 
 ## What's Inside
 
@@ -99,7 +99,7 @@ width=540
 height=960
 borderless=0
 fullscreen=0
-dxvk_hud=0
+french=0
 kb_controls=1
 portable_cdn=0
 ```
@@ -113,7 +113,7 @@ portable_cdn=0
   - Normalized hit positions can be tuned under `[controls]` in `starpoint.ini`.
 - **Mods:** Open the `Mods` tab in the launcher to add/enable/reorder Starpoint-format mod `.zip` files (`production/<bucket>/<2hex>/<hash>`). Mods are stored under `mods\` next to `WorldFlipper.exe` and applied client-side with automatic vanilla backups. Backups are kept with the game data they belong to (`%APPDATA%\com.kakaogames.wdfp\mods_backup\`, or `mods\.backup\` when the data is stored next to `WorldFlipper.exe`).
 - **Dark mode:** Start the game once and let its download finish, then click `Dark mode` in the launcher. It builds `mods\DarkModeUI.zip` from your own game files (a few seconds) and rebuilds it after game data updates. The data is looked up in `%APPDATA%\com.kakaogames.wdfp\Local Store\asset_download` and next to `WorldFlipper.exe`.
-- **French UI (build it yourself):** `scripts/french_ui/` generates a mod that restores the official French interface from game files you supply. See its [README](scripts/french_ui/README.md).
+- **French:** Turn on `French (français)` in the launcher. It brings back Kakao's official French (dropped in April 2022): menus, tutorial, the story of worlds 1-7, several events, and their pictures. The rest stays English. Setup installs it as `mods\FrenchPack.zip`; see [scripts/french_ui](scripts/french_ui/README.md).
 - **Account ID & logs:** Stored in `%APPDATA%\com.kakaogames.wdfp\starpoint_device.txt`; runtime log is written to `wf_windows.log` beside `WorldFlipper.exe`.
 
 ## Server Compatibility

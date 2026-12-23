@@ -36,7 +36,7 @@
 #define ID_PLAY_GO_MODS    121
 #define ID_PLAY_GO_SERVER  122
 #define ID_KB_CONTROLS     123
-#define ID_DXVK_HUD        124
+#define ID_FRENCH          124
 #define ID_DARK_MODE       125
 
 /* Display page */
@@ -132,7 +132,7 @@ static HWND g_hQuit = NULL;
 
 /* Controls across pages */
 static HWND g_hKb = NULL;
-static HWND g_hHud = NULL;
+static HWND g_hFrench = NULL;
 static HWND g_hDarkMode = NULL;
 static wchar_t g_dark_note[64];
 static HWND g_hModeWin = NULL;
@@ -150,6 +150,7 @@ static int g_cur_w = 540;
 static int g_cur_h = 960;
 static int g_cur_mode = 0; /* 0 = Windowed, 1 = Borderless, 2 = Fullscreen */
 static int g_cur_dark_mode = 0;
+static int g_cur_french = 0;
 static int g_dark_percent = -1;      /* >= 0 while DarkModeUI.zip is being generated */
 static int g_launch_after_build = 0;
 static int g_dark_failed = 0;
@@ -370,8 +371,17 @@ static void set_dark_mode(int on) {
     g_cur_dark_mode = on;
     ini_set("starpoint", "dark_mode", on ? "1" : "0");
     mods_set_enabled_by_name(DARK_UI_ZIP, on);
+    mods_set_french(g_cur_french, on);
     update_dark_mode_button();
     apply_theme();
+}
+
+static void set_french(int on) {
+    g_cur_french = on;
+    ini_set("starpoint", "french", on ? "1" : "0");
+    mods_set_french(on, g_cur_dark_mode);
+    SendMessageW(g_hFrench, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (g_hPages[TAB_MODS]) mods_panel_refresh(g_hPages[TAB_MODS]);
 }
 
 static wchar_t g_dark_err[256];
@@ -400,14 +410,14 @@ static void start_dark_build(int portable_cdn, int launch_after) {
     }
 }
 
-static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hud, int kb_controls, int portable_cdn, int dark_mode, const char *server_url, const char *cdn_url) {
+static int launch_game(int w, int h, int borderless, int fullscreen, int french, int kb_controls, int portable_cdn, int dark_mode, const char *server_url, const char *cdn_url) {
     char buf[32];
     if (fullscreen) borderless = 1;
     snprintf(buf, sizeof(buf), "%d", w); ini_set("starpoint", "width", buf);
     snprintf(buf, sizeof(buf), "%d", h); ini_set("starpoint", "height", buf);
     ini_set("starpoint", "borderless", borderless ? "1" : "0");
     ini_set("starpoint", "fullscreen", fullscreen ? "1" : "0");
-    ini_set("starpoint", "dxvk_hud", dxvk_hud ? "1" : "0");
+    ini_set("starpoint", "french", french ? "1" : "0");
     ini_set("starpoint", "kb_controls", kb_controls ? "1" : "0");
     ini_set("starpoint", "portable_cdn", portable_cdn ? "1" : "0");
     ini_set("starpoint", "dark_mode", dark_mode ? "1" : "0");
@@ -418,6 +428,7 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hu
         dark_mode = dark_ui_build(portable_cdn, NULL, NULL, err, 256);
     }
     mods_set_enabled_by_name(DARK_UI_ZIP, dark_mode ? 1 : 0);
+    mods_set_french(french, dark_mode);
     if (server_url && server_url[0]) ini_set("starpoint", "server_url", server_url);
     if (cdn_url && cdn_url[0]) ini_set("starpoint", "cdn_url", cdn_url);
     ensure_default_controls_section();
@@ -437,11 +448,6 @@ static int launch_game(int w, int h, int borderless, int fullscreen, int dxvk_hu
         if (mod_deferred) dark_mode = 0;
     }
 
-    if (dxvk_hud) {
-        SetEnvironmentVariableW(L"DXVK_HUD", L"api,fps");
-    } else {
-        SetEnvironmentVariableW(L"DXVK_HUD", NULL);
-    }
     SetEnvironmentVariableW(L"WF_DARK_MODE", dark_mode ? L"1" : L"0");
 
     wchar_t game_exe[MAX_PATH + 32];
@@ -625,7 +631,6 @@ static void do_launch(HWND hwnd) {
     int mode = get_current_mode();
     int borderless = (mode == 1 || mode == 2);
     int fullscreen = (mode == 2);
-    int hud = (SendMessageW(g_hHud, BM_GETCHECK, 0, 0) == BST_CHECKED);
     int kb = (SendMessageW(g_hKb, BM_GETCHECK, 0, 0) == BST_CHECKED);
     int portable_cdn = (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
     if (g_dark_percent >= 0) {
@@ -639,7 +644,7 @@ static void do_launch(HWND hwnd) {
     char srv[512], cdn[512];
     get_edit_utf8(g_hServer, srv, sizeof(srv));
     get_edit_utf8(g_hCdn, cdn, sizeof(cdn));
-    if (launch_game(w, h, borderless, fullscreen, hud, kb, portable_cdn, g_cur_dark_mode, srv, cdn)) {
+    if (launch_game(w, h, borderless, fullscreen, g_cur_french, kb, portable_cdn, g_cur_dark_mode, srv, cdn)) {
         PostQuitMessage(0);
     }
 }
@@ -835,7 +840,7 @@ static void paint_play_page(HDC hdc) {
 
     card(hdc, PLAY_OPT_Y, 140, NULL);
     option_row(hdc, PLAY_OPT_Y + 7, L"Keyboard controls", L"Switch them in-game with F1");
-    option_row(hdc, PLAY_OPT_Y + 51, L"FPS overlay", L"Performance display from DXVK");
+    option_row(hdc, PLAY_OPT_Y + 51, L"French (fran\u00e7ais)", L"Kakao's French menus and story");
     option_row(hdc, PLAY_OPT_Y + 95, L"Dark mode", g_dark_note);
     for (int i = 1; i < 3; i++) wf_fill_rect(hdc, S(INNER_X), S(PLAY_OPT_Y + 4 + i * 44), S(INNER_W), 1, WF_CLR_BORDER);
 
@@ -1077,6 +1082,21 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     InvalidateRect(g_hPages[TAB_SERVER], NULL, TRUE);
                 }
                 sync_summaries();
+            } else if (id == ID_FRENCH) {
+                if (g_dark_percent >= 0) { /* the build rewrites the mod list when it ends */
+                    SendMessageW(g_hFrench, BM_SETCHECK, g_cur_french ? BST_CHECKED : BST_UNCHECKED, 0);
+                    return 0;
+                }
+                if (!g_cur_french && !mods_french_installed()) {
+                    SendMessageW(g_hFrench, BM_SETCHECK, BST_UNCHECKED, 0);
+                    MessageBoxW(hwnd,
+                                L"The French pack is not installed.\n\n"
+                                L"Run Setup from the latest release again: it adds mods\\FrenchPack.zip.",
+                                L"French", MB_ICONINFORMATION);
+                } else {
+                    set_french(!g_cur_french);
+                    sync_summaries();
+                }
             } else if (id == ID_DARK_MODE) {
                 int portable = (SendMessageW(g_hPortableCdn, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 update_dark_mode_button(); /* the switch flips itself; show the real state */
@@ -1159,12 +1179,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     /* Setup runs this once after copying the files, so the first start is quick. */
     if (lpCmdLine && wcsstr(lpCmdLine, L"--prepare-ui")) return wf_skin_prepare(g_exe_dir_w) ? 0 : 1;
 
-    char wbuf[32], hbuf[32], bbuf[16], fsbuf[16], hudbuf[16], kbbuf[16], pcdnbuf[16], dmbuf[16], srv[512], cdn[512];
+    char wbuf[32], hbuf[32], bbuf[16], fsbuf[16], frbuf[16], kbbuf[16], pcdnbuf[16], dmbuf[16], srv[512], cdn[512];
     ini_get("starpoint", "width", "540", wbuf, sizeof(wbuf));
     ini_get("starpoint", "height", "960", hbuf, sizeof(hbuf));
     ini_get("starpoint", "borderless", "0", bbuf, sizeof(bbuf));
     ini_get("starpoint", "fullscreen", "0", fsbuf, sizeof(fsbuf));
-    ini_get("starpoint", "dxvk_hud", "0", hudbuf, sizeof(hudbuf));
+    ini_get("starpoint", "french", "0", frbuf, sizeof(frbuf));
     ini_get("starpoint", "kb_controls", "1", kbbuf, sizeof(kbbuf));
     ini_get("starpoint", "portable_cdn", "0", pcdnbuf, sizeof(pcdnbuf));
     ini_get("starpoint", "dark_mode", "0", dmbuf, sizeof(dmbuf));
@@ -1175,7 +1195,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     g_cur_h = atoi(hbuf); if (g_cur_h < 320 || g_cur_h > 4096) g_cur_h = 960;
     int cur_borderless = (strcmp(bbuf, "1") == 0);
     int cur_fullscreen = (strcmp(fsbuf, "1") == 0);
-    int cur_hud = (strcmp(hudbuf, "1") == 0);
+    g_cur_french = (strcmp(frbuf, "1") == 0) && mods_french_installed();
     int cur_kb = (strcmp(kbbuf, "0") != 0);
     int cur_portable_cdn = (strcmp(pcdnbuf, "1") == 0);
     g_cur_dark_mode = (strcmp(dmbuf, "1") == 0);
@@ -1183,8 +1203,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
 
     if (lpCmdLine && wcsstr(lpCmdLine, L"--direct")) {
         return launch_game(g_cur_w, g_cur_h, cur_borderless, cur_fullscreen,
-                           cur_hud, cur_kb, cur_portable_cdn, g_cur_dark_mode, srv, cdn) ? 0 : 1;
+                           g_cur_french, cur_kb, cur_portable_cdn, g_cur_dark_mode, srv, cdn) ? 0 : 1;
     }
+
+    /* a pack Setup just added would otherwise be on by default, like any new mod */
+    mods_set_french(g_cur_french, g_cur_dark_mode);
 
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
@@ -1256,7 +1279,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
         BTN(page, g_font_small_bold, go[i], INNER_X + INNER_W - 74, PLAY_SETUP_Y + 7 + i * 38, 74, 24, ID_PLAY_GO_DISPLAY + i, WF_BTN_LINK);
     }
     g_hKb = add_switch(page, L"Keyboard controls", PLAY_OPT_Y + 11, ID_KB_CONTROLS);
-    g_hHud = add_switch(page, L"FPS overlay", PLAY_OPT_Y + 55, ID_DXVK_HUD);
+    g_hFrench = add_switch(page, L"French", PLAY_OPT_Y + 55, ID_FRENCH);
     g_hDarkMode = add_switch(page, L"Dark mode", PLAY_OPT_Y + 99, ID_DARK_MODE);
 
     /* ---------- Display ---------- */
@@ -1311,7 +1334,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     set_edit_utf8(g_hCdn, cdn);
     g_updating = 0;
     SendMessageW(g_hKb, BM_SETCHECK, cur_kb ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(g_hHud, BM_SETCHECK, cur_hud ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_hFrench, BM_SETCHECK, g_cur_french ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(g_hPortableCdn, BM_SETCHECK, cur_portable_cdn ? BST_CHECKED : BST_UNCHECKED, 0);
     update_dark_mode_button();
     set_current_mode(g_cur_mode);
