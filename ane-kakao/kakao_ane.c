@@ -1208,7 +1208,58 @@ static FREObject fn_get_dark_mode(FREContext ctx, void *data, uint32_t argc, FRE
     return out;
 }
 
+static wchar_t g_storage_dir[512], g_app_dir[512]; /* set once at startup, on the AIR main thread */
+
+/* AS3: (applicationStorageDirectory.nativePath, applicationDirectory.nativePath) */
+static FREObject fn_set_folders(FREContext ctx, void *data, uint32_t argc, FREObject argv[]) {
+    (void)ctx; (void)data;
+    wchar_t *dst[2] = { g_storage_dir, g_app_dir };
+    for (uint32_t i = 0; i < 2 && i < argc; i++) {
+        uint32_t len = 0;
+        const uint8_t *s = NULL;
+        if (FREGetObjectAsUTF8(argv[i], &len, &s) != FRE_OK || !s ||
+            !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)s, -1, dst[i], 512)) dst[i][0] = 0;
+    }
+    return NULL;
+}
+
+/* app-storage:/, app:/ or drive path -> 1 it exists, 0 it does not, -1 unknown (the caller asks AIR) */
+static FREObject fn_file_exists(FREContext ctx, void *data, uint32_t argc, FREObject argv[]) {
+    (void)ctx; (void)data;
+    int32_t res = -1;
+    uint32_t len = 0;
+    const uint8_t *raw = NULL;
+    if (argc >= 1 && FREGetObjectAsUTF8(argv[0], &len, &raw) == FRE_OK && raw && len > 3) {
+        const char *path = (const char *)raw;
+        const wchar_t *root = L"";
+        int known = 1;
+        if (strncmp(path, "app-storage:/", 13) == 0) { root = g_storage_dir; path += 12; known = root[0] != 0; }
+        else if (strncmp(path, "app:/", 5) == 0) { root = g_app_dir; path += 4; known = root[0] != 0; }
+        else if (path[1] != ':') known = 0;
+        wchar_t w[1536];
+        size_t n = wcslen(root);
+        /* '%' would be a URL escape; asset names never have one, so leave those to AIR */
+        if (known && !strchr(path, '%')) {
+            memcpy(w, root, n * sizeof(wchar_t));
+            if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w + n, (int)(1536 - n)) > 0) {
+                for (wchar_t *p = w; *p; p++) if (*p == L'/') *p = L'\\';
+                if (GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES) {
+                    res = 1;
+                } else {
+                    DWORD e = GetLastError();
+                    if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) res = 0;
+                }
+            }
+        }
+    }
+    FREObject out = NULL;
+    FRENewObjectFromInt32(res, &out);
+    return out;
+}
+
 static const FRENamedFunction g_functions[] = {
+    { (const uint8_t *)"WF_FILE_EXISTS", NULL, fn_file_exists },
+    { (const uint8_t *)"WF_SET_FOLDERS", NULL, fn_set_folders },
     { (const uint8_t *)"WF_GET_DARK_MODE", NULL, fn_get_dark_mode },
     { (const uint8_t *)"GETLASTRESULT", NULL, fn_get_last_result },
 

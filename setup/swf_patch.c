@@ -1061,6 +1061,12 @@ static int asm_finish(asm_t *a) {
 #define MN_KAKAO_CTX        2590
 #define MN_EXT_CTX          2593
 #define MN_EXT_CALL         2591
+#define MN_FILE             6841
+#define MN_STORAGE_DIR      6842
+#define MN_APP_DIR          7972
+#define MN_NATIVE_PATH      8144
+#define MN_GET_TIMER        5666
+#define MN_LOGIC_ASSETS     7729
 #define MN_MANAGER          41699
 #define MN_GET_MAX_RECT     61364
 #define MN_OPEN_QUAD        61394
@@ -1454,6 +1460,98 @@ static int apply_splice(abc_body_t *b, size_t at, size_t del_len, asm_t *a,
         return 0;
     }
     return body_replace_code(b, nc, nl);
+}
+
+/* Loading speed patches, same as in patch_swf_medium.py. All in boot_ffc6. */
+static void a_obj_get(asm_t *a, const char *key) {
+    a_getlex(a, MN_OBJECT); a_pushstr(a, key); a_getprop(a, MN_IDX);
+}
+static void a_obj_key(asm_t *a, const char *key) {
+    a_getlex(a, MN_OBJECT); a_pushstr(a, key);
+}
+static void a_get_timer(asm_t *a) {
+    a_findpropstrict(a, MN_GET_TIMER); a_callprop(a, MN_GET_TIMER, 0);
+}
+static void a_member(asm_t *a, uint32_t mn) {
+    a_findproperty(a, mn); a_getprop(a, mn);
+}
+
+static int patch_loading_speed(abc_ctx_t *ctx, asm_t *a, char *err, size_t err_cap) {
+    /* FileReader.fileExistsSync (#5360): File.exists takes 0.4-0.6 ms per file under Wine, and loading
+     * a scene asks hundreds of times. Ask Windows directly through wfkakao.dll. */
+    static const uint8_t std_exists[21] = {
+        0x5d,0xb9,0x35,0xd1,0x4a,0xb9,0x35,0x01,0x80,0xb9,0x35,0x63,0x04,0x62,0x04,0x66,0xaf,0x12,0x76,0x63,0x05 };
+    abc_body_t *b = abc_find_body(ctx, 5360);
+    if (!b || b->code_len < 161 || memcmp(b->code + 140, std_exists, 21) != 0) {
+        set_err(err, err_cap, "FileReader.fileExistsSync signature mismatch");
+        return 0;
+    }
+    asm_free(a); asm_init(a, ctx);
+    a_obj_get(a, "__wfCtx"); a_br(a, 0x12, "fe_std");
+    a_obj_get(a, "__wfCtx"); a_pushstr(a, "WF_FILE_EXISTS"); a_getlocal(a, 1);
+    a_callprop(a, MN_EXT_CALL, 2); a_u8(a, 0x73); a_setlocal(a, 6); /* convert_i; -1 = path it cannot map */
+    a_getlocal(a, 6); a_pushbyte(a, 0); a_br(a, 0x15, "fe_std"); /* iflt */
+    a_getlocal(a, 6); a_u8(a, 0x76); a_setlocal(a, 5); a_br(a, 0x10, "fe_end");
+    a_label(a, "fe_std");
+    for (size_t i = 0; i < sizeof(std_exists); i++) a_u8(a, std_exists[i]);
+    a_label(a, "fe_end");
+    if (!apply_splice(b, 140, 21, a, err, err_cap)) return 0;
+    if (b->lc < 7) b->lc = 7;
+    if (b->ms < 4) b->ms = 4;
+
+    /* GlobalLogic getters that build a new read-only object per call; reuse it for up to a second.
+     * getConfig (#29099) is asked for every frame by the header. getGachaRepository (#29087) sorts the
+     * whole gacha list, once per home screen banner. */
+    static const struct { uint32_t mid; uint8_t cls[2]; const char *key, *from, *time; } getters[2] = {
+        { 29099, { 0x96, 0x1a }, "__wfConfig", "__wfConfigFrom", "__wfConfigTime" },
+        { 29087, { 0xd3, 0x3a }, "__wfGacha", "__wfGachaFrom", "__wfGachaTime" },
+    };
+    for (int g = 0; g < 2; g++) {
+        const uint8_t c0 = getters[g].cls[0], c1 = getters[g].cls[1];
+        const uint8_t want[16] = { 0xd0,0x30, 0x5d,c0,c1, 0x5e,0xb1,0x3c, 0x66,0xb1,0x3c, 0x4a,c0,c1,0x01, 0x48 };
+        b = abc_find_body(ctx, getters[g].mid);
+        if (!b || b->code_len != 16 || memcmp(b->code, want, 16) != 0) {
+            set_err(err, err_cap, "GlobalLogic getter #%u signature mismatch", getters[g].mid);
+            return 0;
+        }
+        asm_free(a); asm_init(a, ctx);
+        a_get_timer(a); a_u8(a, 0x73); a_setlocal(a, 1);
+        a_obj_get(a, getters[g].from); a_member(a, MN_LOGIC_ASSETS); a_br(a, 0x1A, "gc_new"); /* ifstrictne */
+        a_getlocal(a, 1); a_obj_get(a, getters[g].time); a_sub(a);
+        a_pushint(a, 1000); a_br(a, 0x18, "gc_new"); /* ifge */
+        a_obj_get(a, getters[g].key); a_retv(a);
+        a_label(a, "gc_new");
+        a_obj_key(a, getters[g].key);
+        for (size_t i = 2; i < 15; i++) a_u8(a, want[i]);
+        a_setprop(a, MN_IDX);
+        a_obj_key(a, getters[g].from); a_member(a, MN_LOGIC_ASSETS); a_setprop(a, MN_IDX);
+        a_obj_key(a, getters[g].time); a_getlocal(a, 1); a_setprop(a, MN_IDX);
+        a_obj_get(a, getters[g].key);
+        if (!apply_splice(b, 2, 13, a, err, err_cap)) return 0;
+        b->lc = 2;
+        b->ms = 5;
+    }
+
+    /* Feature banners, getBanners (#15136): the home screen rebuilds the whole list three times while
+     * it opens. Reuse it for 10 s; its only caller, getViewableBanners, just reads it. */
+    b = abc_find_body(ctx, 15136);
+    if (!b || b->code_len != 151 || memcmp(b->code + 52, "\x80\x8a\x38\xd7\x24\x00\x73\x63", 8) != 0 ||
+        memcmp(b->code + 145, "\x4f\xe4\x32\x01\xd1\x48", 6) != 0) {
+        set_err(err, err_cap, "feature banner getBanners signature mismatch");
+        return 0;
+    }
+    asm_free(a); asm_init(a, ctx);
+    a_obj_key(a, "__wfBanners"); a_getlocal(a, 1); a_setprop(a, MN_IDX);
+    a_obj_key(a, "__wfBannersFrom"); a_getlocal(a, 3); a_setprop(a, MN_IDX);
+    a_obj_key(a, "__wfBannersTime"); a_get_timer(a); a_setprop(a, MN_IDX);
+    if (!apply_splice(b, 149, 0, a, err, err_cap)) return 0;
+    asm_free(a); asm_init(a, ctx);
+    a_obj_get(a, "__wfBannersFrom"); a_getlocal(a, 3); a_br(a, 0x1A, "bn_new");
+    a_get_timer(a); a_obj_get(a, "__wfBannersTime"); a_sub(a);
+    a_pushint(a, 10000); a_br(a, 0x18, "bn_new");
+    a_obj_get(a, "__wfBanners"); a_retv(a);
+    a_label(a, "bn_new");
+    return apply_splice(b, 56, 0, a, err, err_cap);
 }
 
 static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
@@ -2614,8 +2712,15 @@ static int patch_widescreen_abc(const uint8_t *raw, size_t raw_len,
         a_getlocal(&a, 0); a_getprop(&a, MN_KAKAO_CTX); a_pushstr(&a, "WF_GET_DARK_MODE");
         a_callprop(&a, MN_EXT_CALL, 1); a_u8(&a, 0x76); /* convert_b */
         a_setprop(&a, MN_IDX);
+        /* Object.__wfCtx: the extension context, so any class can call wfkakao.dll */
+        a_obj_key(&a, "__wfCtx"); a_getlocal(&a, 0); a_getprop(&a, MN_KAKAO_CTX); a_setprop(&a, MN_IDX);
+        a_getlocal(&a, 0); a_getprop(&a, MN_KAKAO_CTX); a_pushstr(&a, "WF_SET_FOLDERS");
+        a_getlex(&a, MN_FILE); a_getprop(&a, MN_STORAGE_DIR); a_getprop(&a, MN_NATIVE_PATH);
+        a_getlex(&a, MN_FILE); a_getprop(&a, MN_APP_DIR); a_getprop(&a, MN_NATIVE_PATH);
+        a_callpropvoid(&a, MN_EXT_CALL, 3);
         if (!apply_splice(b_dm, 56, 0, &a, err, err_cap)) goto cleanup;
         if (b_dm->ms < 5) b_dm->ms = 5;
+        if (!patch_loading_speed(&ctx, &a, err, err_cap)) goto cleanup;
 
         /* Party group labels default to tint 0x444444, which is also the ink tint dark mode turns
          * light, so nudge it (|= 1, invisible) to keep the label dark. */

@@ -1786,8 +1786,75 @@ def patch_widescreen_abc(raw: bytearray, target_fps: float = 240.0, any_beads: b
     a_dm.getlex(MN_OBJECT).pushstr("__wfDark")
     a_dm.getlocal(0).getproperty(MN_KAKAO_CTX).pushstr("WF_GET_DARK_MODE").callproperty(MN_EXT_CALL, 1).emit(b"\x76")
     a_dm.setproperty(MN_MNL)
+    # Object.__wfCtx: the extension context, so any class can call wfkakao.dll
+    a_dm.getlex(MN_OBJECT).pushstr("__wfCtx").getlocal(0).getproperty(MN_KAKAO_CTX).setproperty(MN_MNL)
+    MN_FILE, MN_STORAGE_DIR, MN_APP_DIR, MN_NATIVE_PATH = 6841, 6842, 7972, 8144
+    a_dm.getlocal(0).getproperty(MN_KAKAO_CTX).pushstr("WF_SET_FOLDERS")
+    a_dm.getlex(MN_FILE).getproperty(MN_STORAGE_DIR).getproperty(MN_NATIVE_PATH)
+    a_dm.getlex(MN_FILE).getproperty(MN_APP_DIR).getproperty(MN_NATIVE_PATH)
+    a_dm.callpropvoid(MN_EXT_CALL, 3)
     rec_dm["code"] = splice_and_relocate(rec_dm["code"], 56, 0, a_dm.build())
     rec_dm["ms"] = max(rec_dm["ms"], 5)
+
+    # Loading speed. FileReader.fileExistsSync (#5360): File.exists takes 0.4-0.6 ms per file under
+    # Wine, and loading a scene asks hundreds of times. Ask Windows directly through wfkakao.dll.
+    MN_GET_TIMER = 5666
+    rec_fe = ctx.body_by_mid[5360]
+    std_exists = bytes.fromhex("5db935d14ab9350180b93563046204" "66af12766305")
+    assert rec_fe["code"][140:161] == std_exists, "FileReader.fileExistsSync signature mismatch"
+    a_fe = Asm(ctx)
+    a_fe.getlex(MN_OBJECT).pushstr("__wfCtx").getproperty(MN_MNL).branch(0x12, "fe_std")
+    a_fe.getlex(MN_OBJECT).pushstr("__wfCtx").getproperty(MN_MNL).pushstr("WF_FILE_EXISTS").getlocal(1)
+    a_fe.callproperty(MN_EXT_CALL, 2).emit(b"\x73").setlocal(6)  # convert_i; -1 = path it cannot map
+    a_fe.getlocal(6).pushbyte(0).iflt("fe_std")
+    a_fe.getlocal(6).emit(b"\x76").setlocal(5).jump("fe_end")
+    a_fe.label("fe_std").emit(std_exists).label("fe_end")
+    rec_fe["code"] = splice_and_relocate(rec_fe["code"], 140, 21, a_fe.build())
+    rec_fe["lc"] = max(rec_fe["lc"], 7)
+    rec_fe["ms"] = max(rec_fe["ms"], 4)
+
+    # GlobalLogic getters that build a new read-only object per call; reuse it for up to a second.
+    # getConfig (#29099) is asked for every frame by the header. getGachaRepository (#29087) sorts the
+    # whole gacha list, once per home screen banner.
+    MN_LOGIC_ASSETS = 7729
+    for mid, cls, key in ((29099, "961a", "__wfConfig"), (29087, "d33a", "__wfGacha")):
+        rec_gc = ctx.body_by_mid[mid]
+        make = bytes.fromhex(f"5d{cls}5eb13c66b13c4a{cls}01")  # new cls(logicAssets)
+        assert rec_gc["code"] == b"\xd0\x30" + make + b"\x48", f"GlobalLogic getter #{mid} signature mismatch"
+        a_gc = Asm(ctx)
+        a_gc.findpropstrict(MN_GET_TIMER).callproperty(MN_GET_TIMER, 0).emit(b"\x73").setlocal(1)
+        a_gc.getlex(MN_OBJECT).pushstr(key + "From").getproperty(MN_MNL)
+        a_gc.findproperty(MN_LOGIC_ASSETS).getproperty(MN_LOGIC_ASSETS).branch(0x1A, "gc_new")  # ifstrictne
+        a_gc.getlocal(1).getlex(MN_OBJECT).pushstr(key + "Time").getproperty(MN_MNL).subtract()
+        a_gc.pushint_val(1000).ifge("gc_new")
+        a_gc.getlex(MN_OBJECT).pushstr(key).getproperty(MN_MNL).returnvalue()
+        a_gc.label("gc_new")
+        a_gc.getlex(MN_OBJECT).pushstr(key).emit(make).setproperty(MN_MNL)
+        a_gc.getlex(MN_OBJECT).pushstr(key + "From").findproperty(MN_LOGIC_ASSETS).getproperty(MN_LOGIC_ASSETS).setproperty(MN_MNL)
+        a_gc.getlex(MN_OBJECT).pushstr(key + "Time").getlocal(1).setproperty(MN_MNL)
+        a_gc.getlex(MN_OBJECT).pushstr(key).getproperty(MN_MNL)
+        rec_gc["code"] = b"\xd0\x30" + a_gc.build() + b"\x48"
+        rec_gc["lc"], rec_gc["ms"] = 2, 5
+
+    # Feature banners, getBanners (#15136): the home screen rebuilds the whole list three times while
+    # it opens. Reuse it for 10 s; its only caller, getViewableBanners, just reads it.
+    rec_bn = ctx.body_by_mid[15136]
+    assert rec_bn["code"][52:60] == bytes.fromhex("808a38d724007363") and rec_bn["code"][145:] == bytes.fromhex("4fe43201d148"), (
+        "feature banner getBanners signature mismatch")
+    a_bn = Asm(ctx)
+    a_bn.getlex(MN_OBJECT).pushstr("__wfBanners").getlocal(1).setproperty(MN_MNL)
+    a_bn.getlex(MN_OBJECT).pushstr("__wfBannersFrom").getlocal(3).setproperty(MN_MNL)
+    a_bn.getlex(MN_OBJECT).pushstr("__wfBannersTime")
+    a_bn.findpropstrict(MN_GET_TIMER).callproperty(MN_GET_TIMER, 0).setproperty(MN_MNL)
+    rec_bn["code"] = splice_and_relocate(rec_bn["code"], 149, 0, a_bn.build())
+    a_bn = Asm(ctx)
+    a_bn.getlex(MN_OBJECT).pushstr("__wfBannersFrom").getproperty(MN_MNL).getlocal(3).branch(0x1A, "bn_new")
+    a_bn.findpropstrict(MN_GET_TIMER).callproperty(MN_GET_TIMER, 0)
+    a_bn.getlex(MN_OBJECT).pushstr("__wfBannersTime").getproperty(MN_MNL).subtract()
+    a_bn.pushint_val(10000).ifge("bn_new")
+    a_bn.getlex(MN_OBJECT).pushstr("__wfBanners").getproperty(MN_MNL).returnvalue()
+    a_bn.label("bn_new")
+    rec_bn["code"] = splice_and_relocate(rec_bn["code"], 56, 0, a_bn.build())
 
     # Party group labels are white shapes tinted with the group colour, 0x444444 by default. That is
     # also the ink tint dark mode turns light, so nudge it (|= 1, invisible) to keep the label dark.
